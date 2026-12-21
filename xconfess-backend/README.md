@@ -33,6 +33,8 @@ All cleanup activity is logged in the audit log with action type `NOTIFICATION_D
 # xConfess Backend
 
 For operational details on managing email templates and rollouts, see the [Template Rollout Runbook](../docs/template-rollout-runbook.md).
+For the complete event-addition workflow, including dispatch, privacy, schema
+compatibility, and validation, see [Adding a notification event](../docs/adding-notification-events.md).
 
 ## Non-Personalized Discovery Mode
 

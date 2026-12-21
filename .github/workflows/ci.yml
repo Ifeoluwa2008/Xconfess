@@ -45,6 +45,10 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm install --global npm@10.9.3
       - run: npm ci --include=optional --no-audit --no-fund
+      - name: Test and enforce test quarantine metadata
+        run: |
+          node --test scripts/__tests__/check-test-quarantine.test.js
+          node scripts/check-test-quarantine.js
       - name: Test architecture and route inventory checks
         run: node --test scripts/__tests__/repo-security-governance.test.js
       - name: Enforce module boundaries and reviewed route inventory
@@ -91,6 +95,10 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
+      - name: Test and enforce frontend client/server boundaries
+        run: |
+          node --test scripts/__tests__/check-frontend-boundaries.test.js
+          node scripts/check-frontend-boundaries.js
       - name: Run test endpoint preflight
         run: npm run test:preflight
       - name: Validate browser persistence policy

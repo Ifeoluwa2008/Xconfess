@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { getApiBaseUrl } from '@/app/lib/config';
+import { getServerApiBaseUrl } from '@/app/lib/server-config';
 import { getOrCreateRequestId } from '@/app/lib/utils/requestId';
 
 export interface ProxyRequestOptions extends RequestInit {
@@ -66,7 +66,7 @@ export function resolveBackendRoute(
   endpoint: string,
 ): BackendRoute {
   const requestId = getOrCreateRequestId(request);
-  const baseApiUrl = getApiBaseUrl();
+  const baseApiUrl = getServerApiBaseUrl();
   const requestUrl = new URL(request.url);
   const backendApiUrl = new URL(baseApiUrl);
   const frontendHosts = resolveFrontendHosts(requestUrl);
