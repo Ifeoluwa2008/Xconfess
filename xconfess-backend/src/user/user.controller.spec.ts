@@ -4,11 +4,20 @@ import { UserService } from './user.service';
 import { StepUpGuard } from '../auth/guards/step-up.guard';
 import { StepUpService } from '../auth/step-up.service';
 
+jest.mock('../email/email.service', () => ({
+  EmailService: class EmailService {},
+}));
+jest.mock('../data-export/data-export.service', () => ({
+  DataExportService: class DataExportService {},
+}));
+
 describe('UserController', () => {
   let controller: UserController;
 
   const mockUserService = {
     getPublicProfile: jest.fn(),
+    createProfileShareLink: jest.fn(),
+    revokeProfileShareLink: jest.fn(),
     getProfileSummary: jest.fn(),
     getDashboardStats: jest.fn(),
     getUserActivitiesList: jest.fn(),
@@ -125,6 +134,26 @@ describe('UserController', () => {
 
     await expect(controller.getPublicProfile('42')).resolves.toBe(profile);
     expect(mockUserService.getPublicProfile).toHaveBeenCalledWith('42');
+  });
+
+  it('creates a profile share link for the authenticated account', async () => {
+    const link = { id: 'share-id', token: 'opaque-token', expiresAt: new Date() };
+    mockUserService.createProfileShareLink.mockResolvedValue(link);
+
+    await expect(
+      controller.createProfileShareLink({ user: { sub: 42 } }),
+    ).resolves.toBe(link);
+    expect(mockUserService.createProfileShareLink).toHaveBeenCalledWith(42);
+  });
+
+  it('revokes a profile share link for the authenticated account', async () => {
+    await expect(
+      controller.revokeProfileShareLink('share-id', { user: { id: 42 } }),
+    ).resolves.toEqual({ message: 'Profile share link revoked.' });
+    expect(mockUserService.revokeProfileShareLink).toHaveBeenCalledWith(
+      42,
+      'share-id',
+    );
   });
 
   it('returns the authenticated profile summary', async () => {

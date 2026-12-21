@@ -1,8 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { UserService } from './user.service';
-import { getRepositoryToken } from '@nestjs/typeorm';
+import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User } from './entities/user.entity';
+import { UserProfileShareLink } from './entities/user-profile-share-link.entity';
+import * as crypto from 'crypto';
 import {
   BadRequestException,
   InternalServerErrorException,
@@ -76,6 +78,23 @@ describe('UserService', () => {
     update: jest.fn(),
     remove: jest.fn(),
   };
+  const mockProfileShareRepository = {
+    create: jest.fn(),
+    save: jest.fn(),
+    findOne: jest.fn(),
+    update: jest.fn(),
+  };
+  const mockPrimaryManager = {
+    getRepository: jest.fn(),
+  };
+  const mockQueryRunner = {
+    connect: jest.fn(),
+    manager: mockPrimaryManager,
+    release: jest.fn(),
+  };
+  const mockDataSource = {
+    createQueryRunner: jest.fn(() => mockQueryRunner),
+  };
 
   beforeEach(async () => {
     mockEmailService = {
@@ -95,6 +114,7 @@ describe('UserService', () => {
           provide: getRepositoryToken(User),
           useValue: mockRepository,
         },
+        { provide: getDataSourceToken(), useValue: mockDataSource },
         {
           provide: EmailService,
           useValue: mockEmailService,
@@ -120,10 +140,141 @@ describe('UserService', () => {
     jest.clearAllMocks();
     mockRepository.findOne.mockResolvedValue(mockUser);
     mockRepository.save.mockResolvedValue(mockUser);
+    mockQueryRunner.connect.mockResolvedValue(undefined);
+    mockQueryRunner.release.mockResolvedValue(undefined);
+    mockPrimaryManager.getRepository.mockImplementation((entity) =>
+      entity === User ? mockRepository : mockProfileShareRepository,
+    );
+    jest.spyOn(mockUser, 'isDiscoverable').mockReturnValue(true);
   });
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  describe('profile share links', () => {
+    const token = crypto.randomBytes(32).toString('base64url');
+
+    it('issues a high-entropy token but persists only its hash and expiration', async () => {
+      mockProfileShareRepository.create.mockImplementation((link) => link);
+      mockProfileShareRepository.save.mockImplementation(async (link) => ({
+        ...link,
+        id: 'share-link-id',
+      }));
+
+      const before = Date.now();
+      const result = await service.createProfileShareLink(1);
+
+      expect(result.id).toBe('share-link-id');
+      expect(result.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(result.expiresAt.getTime()).toBeGreaterThan(
+        before + 29 * 24 * 60 * 60 * 1000,
+      );
+      expect(result.expiresAt.getTime()).toBeLessThanOrEqual(
+        before + 30 * 24 * 60 * 60 * 1000 + 100,
+      );
+      expect(mockProfileShareRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 1,
+          tokenHash: crypto
+            .createHash('sha256')
+            .update(result.token)
+            .digest('hex'),
+          expiresAt: result.expiresAt,
+          revokedAt: null,
+        }),
+      );
+      expect(mockProfileShareRepository.create.mock.calls[0][0]).not.toHaveProperty(
+        'token',
+      );
+      expect(mockDataSource.createQueryRunner).toHaveBeenCalledWith('master');
+    });
+
+    it('does not issue links for private profiles', async () => {
+      jest.spyOn(mockUser, 'isDiscoverable').mockReturnValue(false);
+
+      await expect(service.createProfileShareLink(1)).rejects.toThrow(
+        'Profile sharing is unavailable',
+      );
+      expect(mockProfileShareRepository.save).not.toHaveBeenCalled();
+    });
+
+    it('returns only minimal public profile data for a valid link', async () => {
+      mockProfileShareRepository.findOne.mockResolvedValue({
+        userId: 1,
+        expiresAt: new Date(Date.now() + 60_000),
+        revokedAt: null,
+      });
+
+      await expect(service.getProfileByShareToken(token)).resolves.toEqual({
+        username: 'testuser',
+      });
+      expect(mockProfileShareRepository.findOne).toHaveBeenCalledWith({
+        where: {
+          tokenHash: crypto.createHash('sha256').update(token).digest('hex'),
+        },
+      });
+    });
+
+    it.each([
+      ['revoked', { revokedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) }],
+      ['expired', { revokedAt: null, expiresAt: new Date(Date.now() - 1) }],
+    ])('rejects a %s link', async (_label, status) => {
+      mockProfileShareRepository.findOne.mockResolvedValue({
+        userId: 1,
+        ...status,
+      });
+
+      await expect(service.getProfileByShareToken(token)).rejects.toThrow(
+        'Profile share link not found',
+      );
+    });
+
+    it('does not allow a valid token to bypass current profile privacy', async () => {
+      mockProfileShareRepository.findOne.mockResolvedValue({
+        userId: 1,
+        expiresAt: new Date(Date.now() + 60_000),
+        revokedAt: null,
+      });
+      jest.spyOn(mockUser, 'isDiscoverable').mockReturnValue(false);
+
+      await expect(service.getProfileByShareToken(token)).rejects.toThrow(
+        'Profile share link not found',
+      );
+    });
+
+    it('revokes only a link owned by the authenticated user', async () => {
+      mockProfileShareRepository.findOne.mockResolvedValue({
+        id: 'share-link-id',
+        userId: 1,
+        revokedAt: null,
+      });
+
+      await service.revokeProfileShareLink(1, 'share-link-id');
+
+      expect(mockProfileShareRepository.update).toHaveBeenCalledWith(
+        { id: 'share-link-id', userId: 1, revokedAt: expect.anything() },
+        { revokedAt: expect.any(Date) },
+      );
+    });
+
+    it('does not revoke a link when the authenticated user is not its owner', async () => {
+      mockProfileShareRepository.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.revokeProfileShareLink(2, 'share-link-id'),
+      ).rejects.toThrow(NotFoundException);
+      expect(mockProfileShareRepository.update).not.toHaveBeenCalled();
+    });
+
+    it('surfaces persistence failures instead of returning a usable link', async () => {
+      const failure = new Error('database unavailable');
+      mockProfileShareRepository.create.mockImplementation((link) => link);
+      mockProfileShareRepository.save.mockRejectedValue(failure);
+
+      await expect(service.createProfileShareLink(1)).rejects.toBe(failure);
+      expect(mockQueryRunner.release).toHaveBeenCalled();
+    });
   });
 
   describe('findByEmail', () => {

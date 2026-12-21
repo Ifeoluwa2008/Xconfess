@@ -48,6 +48,25 @@ export class UserController {
     );
   }
 
+  @Post('me/profile-share-links')
+  async createProfileShareLink(@Req() request: any) {
+    return this.userService.createProfileShareLink(
+      Number(request.user?.id ?? request.user?.sub),
+    );
+  }
+
+  @Delete('me/profile-share-links/:shareId')
+  async revokeProfileShareLink(
+    @Param('shareId') shareId: string,
+    @Req() request: any,
+  ): Promise<{ message: string }> {
+    await this.userService.revokeProfileShareLink(
+      Number(request.user?.id ?? request.user?.sub),
+      shareId,
+    );
+    return { message: 'Profile share link revoked.' };
+  }
+
   @Patch('me/password')
   @UseGuards(StepUpGuard)
   async changePassword(

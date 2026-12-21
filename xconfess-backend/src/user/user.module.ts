@@ -13,10 +13,16 @@ import { ConfessionModule } from '../confession/confession.module';
 import { AuthModule } from '../auth/auth.module';
 import { FeatureFlagsModule } from '../feature-flags/feature-flags.module';
 import { DataExportModule } from '../data-export/data-export.module';
+import { UserProfileShareLink } from './entities/user-profile-share-link.entity';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, AnonymousUser, UserAnonymousUser]),
+    TypeOrmModule.forFeature([
+      User,
+      AnonymousUser,
+      UserAnonymousUser,
+      UserProfileShareLink,
+    ]),
     CacheModule.register(),
     forwardRef(() => FeatureFlagsModule),
     forwardRef(() => AuthModule),

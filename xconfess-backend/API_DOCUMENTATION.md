@@ -56,6 +56,7 @@ Both sets are active and should be treated as intentionally separate:
 - `POST /api/users/login`: user login route used by user flows
 - `POST /api/auth/login`: auth login route (also active)
 - `GET /api/users/profile` and `GET /api/auth/me`: both provide authenticated profile-style lookups
+- `GET /api/users/shared-profile`: public minimal profile lookup with a revocable share token in the `X-Profile-Share-Token` header
 - `POST /api/auth/forgot-password` and `POST /api/auth/reset-password`: password reset flow lives under `/auth/*`
 
 ### Guards used by the backend
@@ -289,9 +290,12 @@ The following list matches active `@Controller(...)` + method decorators.
 | POST | `/api/auth/forgot-password` |
 | POST | `/api/auth/reset-password` |
 | POST | `/api/users/register` |
+| GET | `/api/users/shared-profile` |
 | POST | `/api/users/login` |
 | GET | `/api/users/profile` |
 | PUT | `/api/users/profile` |
+| POST | `/api/users/me/profile-share-links` |
+| DELETE | `/api/users/me/profile-share-links/:shareId` |
 | POST | `/api/users/deactivate` |
 | POST | `/api/users/reactivate` |
 | GET | `/api/users/notification-preferences` |
@@ -391,6 +395,17 @@ The following list matches active `@Controller(...)` + method decorators.
 | GET | `/api/confessions/:id/tips/stats` |
 | POST | `/api/confessions/:id/tips/verify` |
 | GET | `/api/data-export/download/:id` |
+
+### Public profile share links
+
+Authenticated users can create a share link with `POST /api/users/me/profile-share-links`.
+The response contains a one-time opaque token, a link identifier, and an expiration
+timestamp; the token is not stored in plaintext and expires after 30 days. Keep the
+token secret and send it as the `X-Profile-Share-Token` header when requesting
+`GET /api/users/shared-profile` (do not put it in a URL). The public response
+contains only the profile username. A link can be revoked immediately with
+`DELETE /api/users/me/profile-share-links/:shareId`; only its owner can revoke it.
+Private or inactive profiles cannot create or resolve share links.
 
 ### Moderation policy impact approval
 
