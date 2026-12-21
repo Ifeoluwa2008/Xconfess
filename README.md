@@ -32,7 +32,7 @@ xConfess is a monorepo for an anonymous confession platform built with NestJS, N
 - `xconfess-backend`: API, auth, moderation, notifications, data export, and Stellar integration
 - `xconfess-frontend`: App Router UI, cookie-backed auth/session handling, proxy routes, and admin surfaces
 - `xconfess-contracts`: Soroban Rust workspace for confession anchoring, tipping, and reputation-related contracts
-- `compose.yaml`: local Postgres and Redis stack for development
+- `compose.yaml`: Docker Compose stack for local Postgres and Redis development
 
 ## What This Repo Does Today
 
@@ -178,6 +178,18 @@ The seed script is idempotent — re-running it will not duplicate data. It crea
 - 50 reactions, 20 comments, 3 reports, 1 pending notification
 
 Stellar anchoring is stubbed when `STELLAR_FEATURES_ENABLED=false` (default).
+
+To clear all local demo data (PostgreSQL, Redis, and Compose volumes), use the
+development-only reset command with its explicit data-loss flag:
+
+```bash
+npm run demo:reset -- --confirm-data-loss
+```
+
+Without `--confirm-data-loss` the command refuses and makes no changes. It also
+refuses non-development environments and any configuration that points
+Postgres or Redis away from the local Compose services. Re-run
+`npm run dev:services` and `npm run seed` after the reset.
 
 ### 5. Boot the full stack
 
@@ -397,3 +409,12 @@ When adding a new API endpoint, follow the [API endpoint contributor checklist](
 
 <!-- handsoff-issue-357 -->
 - #357: [Advanced] Add reader-side controls for sensitive-content categories
+
+<!-- handsoff-issue-598 -->
+- #598: [Advanced] Add frontend tests for stale session responses after logout
+
+<!-- handsoff-issue-600 -->
+- #600: [Advanced] Add a deterministic local email preview and snapshot suite
+
+<!-- handsoff-issue-601 -->
+- #601: [Advanced] Add frontend hydration determinism tests for privacy-sensitive routes

@@ -6,7 +6,7 @@ We now ship a coordinated security-header policy from the backend and
 
 recommend the same policy from the frontend proxy. The CSP starts in
 
-[report-only](mode and is promoted to enforcing mode via configuration after a
+report-only mode and is promoted to enforcing mode via configuration after a
 
 clean soak. This document inventories the currently configured security
 

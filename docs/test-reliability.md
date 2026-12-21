@@ -10,11 +10,18 @@ Persist timestamps that represent moments as UTC instants (RFC 3339 timestamps w
 
 For backend scheduled or delayed jobs, use `DeterministicClock` and
 `MockQueueFixture` from `xconfess-backend/test/deterministic/deterministic-fixtures.ts`
-instead of wall-clock sleeps. The clock freezes both `Date.now()` and
-zero-argument `new Date()`; advance it directly to test due-time, expiry, and
-retry boundaries. Queue tests should set worker concurrency explicitly and
-advance the clock through configured delays/backoff. Restore the clock even
-when a test fails.
+instead of wall-clock sleeps. Prefer injecting the `Clock` interface from
+`xconfess-backend/src/common/clock.ts` into services; pass a fixed clock in unit
+tests so due-time, expiry, and retry boundaries do not mutate global `Date`.
+Keep `DeterministicClock` for legacy code that cannot accept an injected clock.
+Queue tests should set worker concurrency explicitly and advance the clock
+through configured delays/backoff. Restore any global clock fixture even when a
+test fails.
+
+Backend and frontend CI test jobs set `TZ=UTC`. Tests must still use explicit
+IANA `timeZone` options when asserting calendar output for a viewer timezone;
+do not change `process.env.TZ` during a test. Relative-time tests should supply
+their reference instant rather than reading the current wall clock.
 
 ## Flaky-test triage
 
@@ -25,3 +32,31 @@ Use the retained Playwright report to compare attempts. A repeatable failure in 
 ## Mutation contention
 
 Concurrency coverage uses PostgreSQL rather than repository mocks. The reaction contention case sends synchronized duplicate mutations and asserts that all callers receive one canonical record, the unique invariant remains intact, and only one creation event is broadcast. Run it with `npm run test:e2e -- --runInBand --runTestsByPath test/reaction-contention.e2e-spec.ts` from `xconfess-backend` against an isolated test database.
+
+## Selected guard branch coverage
+
+The backend CI enforces branch coverage for these authorization/privacy
+boundaries: `AdminGuard`, `CapabilityGuard`, `ModerationAccessGrantGuard`,
+`StepUpGuard`, and `OwnershipGuard`. The dedicated Jest configuration collects
+coverage only from those files and runs their focused guard specifications.
+Every instrumented branch must be exercised unless it has an approved
+exception.
+
+Run the gate locally:
+
+```bash
+npm run guard:branch-coverage
+```
+
+The command fails when Jest fails, when a selected source branch is uncovered
+without an exception, or when an exception is stale or malformed. Exceptions
+are recorded in `.github/guard-coverage-exceptions.json` and must identify the
+source file, line, branch type/index, reason, reviewer, GitHub review reference,
+review date, and expiry. Exceptions expire within 90 days and must not mask a
+branch that is now covered. The manifest is versioned and starts empty; there
+is no runtime configuration or impact on existing application data or clients.
+
+The report prints covered/total branch counts without collecting request,
+principal, or fixture data. Adding or removing branches is handled by the
+measured coverage map; stale exception coordinates fail CI and must be
+reviewed rather than silently carried forward.

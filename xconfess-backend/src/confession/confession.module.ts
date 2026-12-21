@@ -8,18 +8,23 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ConfessionController } from './confession.controller';
+import { ConfessionLabelController } from './confession-label.controller';
 import { ConfessionService } from './confession.service';
+import { ConfessionLabelService } from './confession-label.service';
 import { AnonymousConfession } from './entities/confession.entity';
 import { Tag } from './entities/tag.entity';
 import { ConfessionTag } from './entities/confession-tag.entity';
 import { ConfessionIdempotencyRecord } from './entities/confession-idempotency-record.entity';
 import { PublicationOutboxEvent } from './outbox/entities/publication-outbox-event.entity';
+import { ConfessionLabel } from './entities/confession-label.entity';
+import { ConfessionLabelAssignment } from './entities/confession-label-assignment.entity';
 import { PublicationOutboxService } from './outbox/publication-outbox.service';
 import { AnonymousConfessionRepository } from './repository/confession.repository';
 import { ConfessionViewCacheService } from './confession-view-cache.service';
 import { TagService } from './tag.service';
 import { ConfessionSchedulerService } from './confession-scheduler.service';
 import { ConfessionIdempotencyService } from './confession-idempotency.service';
+import { ConfessionRevisionService } from './confession-revision.service';
 import { ReactionModule } from '../reaction/reaction.module';
 import { AnonymousContextMiddleware } from '../middleware/anonymous-context.middleware';
 import { ModerationModule } from '../moderation/moderation.module';
@@ -28,6 +33,10 @@ import { StellarModule } from '../stellar/stellar.module';
 import { SearchDiscoveryModule } from '../search-discovery/search-discovery.module';
 import { TopicModule } from '../topic/topic.module';
 import { AnomalyDetectionModule } from '../anomaly/anomaly-detection.module';
+import { ConfessionRevision } from './entities/confession-revision.entity';
+import { TopicSubscription } from './entities/topic-subscription.entity';
+import { TopicSubscriptionService } from './topic-subscription.service';
+import { TopicSubscriptionController } from './topic-subscription.controller';
 // In-memory mock Redis for development without Redis server
 const REDIS_TOKEN = 'default_IORedisModuleConnectionToken';
 class MockRedis {
@@ -73,6 +82,8 @@ class MockRedis {
       ConfessionTag,
       ConfessionIdempotencyRecord,
       PublicationOutboxEvent,
+      ConfessionRevision,
+      TopicSubscription,
     ]),
 
     forwardRef(() => ReactionModule),
@@ -83,15 +94,18 @@ class MockRedis {
     TopicModule,
     AnomalyDetectionModule,
   ],
-  controllers: [ConfessionController],
+  controllers: [ConfessionController, TopicSubscriptionController],
   providers: [
     ConfessionService,
+    ConfessionLabelService,
     AnonymousConfessionRepository,
     ConfessionViewCacheService,
     TagService,
     ConfessionSchedulerService,
     ConfessionIdempotencyService,
     PublicationOutboxService,
+    ConfessionRevisionService,
+    TopicSubscriptionService,
     { provide: 'VIEW_CACHE_EXPIRY', useValue: 60 * 60 },
     // Mock Redis provider for development without Redis server
     { provide: REDIS_TOKEN, useValue: new MockRedis() },
@@ -99,9 +113,12 @@ class MockRedis {
   exports: [
     AnonymousConfessionRepository,
     ConfessionService,
+    ConfessionLabelService,
     ConfessionSchedulerService,
     ConfessionIdempotencyService,
     PublicationOutboxService,
+    ConfessionRevisionService,
+    TopicSubscriptionService,
   ],
 })
 export class ConfessionModule implements NestModule {

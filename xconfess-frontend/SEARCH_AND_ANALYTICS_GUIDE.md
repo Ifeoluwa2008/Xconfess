@@ -226,6 +226,6 @@ dailyActivity.forEach(day => {
 
 ## Related Documentation
 
-- [Complete System Overview](../COMPLETE_SYSTEM_OVERVIEW.md)
+- [Repository README](../README.md)
 - [Implementation Summary](../IMPLEMENTATION_SUMMARY.md)
 - Backend issue: `164-feat-backend-rolling-window-analytics-comparisons`

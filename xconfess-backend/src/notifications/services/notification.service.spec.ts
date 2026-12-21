@@ -150,6 +150,53 @@ describe('NotificationService', () => {
       expect(queueMock.add).not.toHaveBeenCalled();
     });
 
+    it('suppresses notifications for a muted topic', async () => {
+      preferenceRepoMock.findOne.mockResolvedValue({
+        userId: 'user-1',
+        enableInAppNotifications: true,
+        enableQuietHours: false,
+        topicPreferences: {
+          privacy: { muted: true },
+        },
+      });
+
+      const result = await service.createNotification({
+        userId: 'user-1',
+        type: NotificationType.SYSTEM,
+        title: 'Topic update',
+        message: 'A followed topic changed',
+        metadata: { topic: 'privacy' },
+      });
+
+      expect(result).toBeNull();
+      expect(notificationRepoMock.save).not.toHaveBeenCalled();
+    });
+
+    it('delivers a priority topic notification despite global suppression', async () => {
+      preferenceRepoMock.findOne.mockResolvedValue({
+        userId: 'user-1',
+        enableInAppNotifications: false,
+        enableEmailNotifications: false,
+        enableQuietHours: true,
+        quietHoursStart: '00:00:00',
+        quietHoursEnd: '23:59:59',
+        topicPreferences: {
+          security: { priority: true },
+        },
+      });
+
+      const result = await service.createNotification({
+        userId: 'user-1',
+        type: NotificationType.SYSTEM,
+        title: 'Security update',
+        message: 'A priority topic changed',
+        metadata: { topic: 'security' },
+      });
+
+      expect(result).toEqual(expect.objectContaining({ id: 'notif-1' }));
+      expect(notificationRepoMock.save).toHaveBeenCalled();
+    });
+
     it('should emit queue enqueue metrics when scheduling a notification job', async () => {
       // Arrange
       preferenceRepoMock.findOne.mockResolvedValue({
@@ -279,6 +326,38 @@ describe('NotificationService', () => {
       expect(notificationRepoMock.findOne).toHaveBeenLastCalledWith({
         where: { sourceKey: 'user-1:new_message:message-7' },
       });
+    });
+  });
+
+  describe('shouldDeliverEmail', () => {
+    const preference = {
+      userId: '1',
+      enableEmailNotifications: true,
+      emailAddress: 'person@example.test',
+      emailNewMessage: true,
+      emailMessageBatch: true,
+    };
+
+    it('rechecks the latest category channel preference', async () => {
+      preferenceRepoMock.findOne.mockResolvedValue(preference);
+      userRepoMock.findOne.mockResolvedValue({
+        notificationPreferences: {
+          messages: { email: false },
+        },
+      });
+
+      await expect(
+        service.shouldDeliverEmail('1', NotificationType.NEW_MESSAGE),
+      ).resolves.toBe(false);
+    });
+
+    it('propagates preference lookup errors so queued delivery can retry', async () => {
+      preferenceRepoMock.findOne.mockResolvedValue(preference);
+      userRepoMock.findOne.mockRejectedValue(new Error('database unavailable'));
+
+      await expect(
+        service.shouldDeliverEmail('1', NotificationType.NEW_MESSAGE),
+      ).rejects.toThrow('database unavailable');
     });
   });
 });

@@ -19,24 +19,16 @@ The contributor-ready module map lives at `docs/MODULE_MAP.md`. It is generated 
 
 ### Regenerating the map
 
-After you add, move, or remove a module, or change ownership in `.github/CODEOWNERS`, regenerate the map:
-
-```bash
-npm run docs:module-map
-```
-
-Commit the regenerated `docs/MODULE_MAP.md` alongside your change. CI runs the same generator in check mode (`npm run docs:module-map:check`) and fails the build if the committed map is stale, so an out-of-date artifact will block your pull request.
+After you add, move, or remove a module, or change ownership in `.github/CODEOWNERS`, update `docs/MODULE_MAP.md` alongside your change and keep its owner and test paths accurate.
 
 ### Failure behavior
 
-The generator exits non-zero with a clear message when:
+Keep the module map metadata complete when you change it:
 
-- `.github/CODEOWNERS` is missing or cannot be read,
-- a `CODEOWNERS` entry cannot be parsed (for example, a pattern with no owners),
-- a module has no matching owner in `CODEOWNERS`,
-- a referenced key test path does not exist on disk.
-
-Fix the underlying metadata rather than editing the generated file by hand; manual edits will be overwritten on the next regeneration.
+- `.github/CODEOWNERS` must be present and readable,
+- every `CODEOWNERS` entry must have owners,
+- every module must have a matching owner in `CODEOWNERS`,
+- every referenced key test path must exist on disk.
 
 ## Creating a migration-backed feature
 
@@ -77,7 +69,7 @@ export async function down(db: MigrationClient): Promise<void> {
 Apply the migration locally with the repository's migration tooling:
 
 ```bash
-npm run migrate:up
+npm run backend:migration:run
 ```
 
 ### 3. Add tests
@@ -102,13 +94,9 @@ describe('widgets migration', () => {
 
 ### 4. Roll back
 
-If a migration fails or must be reverted, run the rollback step and confirm the schema returns to its prior state:
+If a migration fails or must be reverted, run the repository's migration revert tooling and confirm the schema returns to its prior state.
 
-```bash
-npm run migrate:down
-```
-
-Rollback semantics: `migrate:down` reverts the most recent applied migration. If the `down` step fails, the migration is left applied and the command exits non-zero — fix the `down` step and re-run rather than editing the database by hand.
+Rollback semantics: reverting reverts the most recent applied migration. If the `down` step fails, the migration is left applied and the command exits non-zero — fix the `down` step and re-run rather than editing the database by hand.
 
 ### 5. Deploy
 
@@ -117,7 +105,7 @@ Document any schema, configuration, rollout, or user-facing contract changes in 
 ### Failure and retry semantics
 
 - **Validation:** a migration that references a missing table, column, or type fails fast and exits non-zero; nothing is partially applied.
-- **Retry:** re-running `npm run migrate:up` is safe — already-applied migrations are skipped.
+- **Retry:** re-running `npm run backend:migration:run` is safe — already-applied migrations are skipped.
 - **Authorization:** migrations run only through the deployment pipeline or a maintainer's local environment; do not run them against shared environments from a feature branch.
 
 ## Validation
@@ -135,4 +123,4 @@ These are the same checks CI enforces. If they fail, address the reported issue 
 - Keep changes scoped to the issue you are solving; avoid unrelated refactors.
 - Include tests for the primary flow and for the privacy, compatibility, and regression risks specific to your change.
 - Document any schema, configuration, rollout, or user-facing contract changes and confirm they are safe for existing data and clients.
-- Make sure the module map is regenerated and committed when ownership or module layout changes.
+- Make sure the module map is updated and committed when ownership or module layout changes.

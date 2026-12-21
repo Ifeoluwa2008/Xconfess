@@ -1,12 +1,28 @@
 # Frontend resource and cache policy
 
+## Browser persistence policy
+
+Browser persistence APIs require a reviewed entry in
+`xconfess-frontend/browser-persistence-allowlist.json`. Entries must state why
+the persistence is safe and must not contain private API responses or
+credentials. The service worker caches only explicitly public API paths;
+authenticated or private API responses are always served from the network and
+must not be stored.
+
 ## Resource states
 
-Frontend resource detail views distinguish deleted (410), expired (419), private
-(401/403), missing (404), and unavailable (network/server) responses. Private
-responses use the same neutral copy as every user without permission and do not
-expose the resource identifier, owner, or existence beyond a generic permission
-message.
+Frontend resource detail views classify deleted (410), expired (419), private
+(401/403), missing (404), and unavailable (network/server) responses. Privacy-
+sensitive states deliberately render the same neutral title and description,
+without the resource identifier, owner, or existence. This means clients cannot
+infer whether a missing, deleted, expired, private, or unauthorized resource
+exists.
+
+The confession proxy never substitutes demo content for an upstream 404 or
+network failure. It returns the original privacy-sensitive status with a generic
+body and `Cache-Control: no-store`; upstream 5xx details are not copied into
+response bodies or displayed by the UI. Server failures remain separate and
+provide an explicit retry action.
 
 ## Account isolation
 

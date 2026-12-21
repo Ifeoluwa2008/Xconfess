@@ -30,4 +30,19 @@ export default registerAs('app', () => ({
     10,
   ),
   searchSampleRate: parseFloat(process.env.SEARCH_SAMPLE_RATE ?? '0.1'),
+
+  /**
+   * Search cost budget settings.
+   *
+   * SEARCH_MAX_COST_PER_REQUEST – maximum allowed cost for a single search request.
+   *   Cost is computed before database execution based on query complexity factors
+   *   like pagination depth, filters, tags, and date ranges.
+   *   Requests exceeding this budget are rejected with a 400 error.
+   *   Set to 0 to disable cost enforcement (not recommended).
+   *   Default: 100 (allows most queries but prevents pathological cases).
+   */
+  searchMaxCostPerRequest: parseInt(
+    process.env.SEARCH_MAX_COST_PER_REQUEST ?? '100',
+    10,
+  ),
 }));

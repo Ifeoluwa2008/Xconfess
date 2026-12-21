@@ -13,6 +13,11 @@ import { QueueHealthIndicator } from './queue.health';
 import { PostgresHealthIndicator } from './postgres.health';
 import { ReplicaLagHealthIndicator } from './replica-lag.health';
 import { RegionalSyntheticHealthIndicator } from './regional-synthetic.health';
+import { DatabasePoolObservabilityService } from '../database/database-pool-observability.service';
+import {
+  ContractReadHealthDetail,
+  ContractReadHealthIndicator,
+} from './contract-read.health';
 
 interface SubsystemStatus {
   name: string;
@@ -30,6 +35,7 @@ function getNestedStatuses(detail: Record<string, unknown>): string[] {
 
 function buildSubsystemSummary(
   result: HealthCheckResult,
+  contractRead: ContractReadHealthDetail,
 ): SubsystemStatus[] {
   const subsystems: SubsystemStatus[] = [];
   const info = result.info ?? {};
@@ -60,6 +66,15 @@ function buildSubsystemSummary(
     }
   }
 
+  subsystems.push({
+    name: 'contract_read',
+    status:
+      contractRead.mode === 'disabled'
+        ? 'disabled'
+        : contractRead.status === 'up'
+          ? 'up'
+          : 'degraded',
+  });
   return subsystems;
 }
 
@@ -75,9 +90,19 @@ export class HealthController {
     private readonly email: EmailHealthIndicator,
     private readonly configService: ConfigService,
     private readonly replicaLag: ReplicaLagHealthIndicator,
+    private readonly poolObservability: DatabasePoolObservabilityService,
     @Optional()
     private readonly regionalSynthetic?: RegionalSyntheticHealthIndicator,
+    @Optional()
+    private readonly contractRead?: ContractReadHealthIndicator,
   ) {}
+
+  private async getContractReadHealth(): Promise<ContractReadHealthDetail> {
+    if (!this.contractRead) {
+      return { status: 'up', mode: 'disabled', reason: 'not_configured' };
+    }
+    return (await this.contractRead.isHealthy('contract_read')).contract_read;
+  }
 
   @Get('database-pool')
   @ApiOperation({
@@ -172,10 +197,12 @@ export class HealthController {
     ]);
     const jobsEnabled =
       this.configService?.get<string>('ENABLE_BACKGROUND_JOBS') === 'true';
+    const contractRead = await this.getContractReadHealth();
     return {
       ...result,
       backgroundJobMode: jobsEnabled ? 'enabled' : 'disabled',
-      subsystems: buildSubsystemSummary(result),
+      contractRead,
+      subsystems: buildSubsystemSummary(result, contractRead),
     };
   }
 
@@ -205,10 +232,12 @@ export class HealthController {
     ]);
     const jobsEnabled =
       this.configService?.get<string>('ENABLE_BACKGROUND_JOBS') === 'true';
+    const contractRead = await this.getContractReadHealth();
     return {
       ...result,
       backgroundJobMode: jobsEnabled ? 'enabled' : 'disabled',
-      subsystems: buildSubsystemSummary(result),
+      contractRead,
+      subsystems: buildSubsystemSummary(result, contractRead),
     };
   }
 
@@ -295,6 +324,7 @@ export class HealthController {
 
     const details = result.details ?? {};
     const errors = result.status === 'error' ? (result as any).errors ?? {} : {};
+    const contractRead = await this.getContractReadHealth();
 
     // Determine the overall state
     let state: string;
@@ -331,6 +361,7 @@ export class HealthController {
       queuesStatus === 'down' ||
       queuesStatus === 'degraded' ||
       redisStatus === 'down' ||
+      contractRead.status === 'degraded' ||
       syntheticStatus === 'down' ||
       syntheticStatus === 'degraded'
     ) {
@@ -354,6 +385,7 @@ export class HealthController {
           status: syntheticStatus ?? 'unknown',
           mode: details['synthetic']?.mode,
         },
+        contractRead,
       },
     };
   }

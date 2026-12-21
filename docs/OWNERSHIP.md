@@ -98,7 +98,7 @@ GitHub's automatic reviewer assignment.
 5. **CSP / security header policy change** — coordinate frontend proxy and
    backend header owners.  Report-only mode must soak clean before enforcement
    is enabled via configuration.  See
-   [docs/runbooks/csp-rollout.md](runbooks/csp-rollout.md) for the rollout,
+   [docs/frontend-security-headers.md](frontend-security-headers.md) for the rollout,
    triage, and rollback procedure.
 
 ---

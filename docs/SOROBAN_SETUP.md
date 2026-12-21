@@ -675,7 +675,7 @@ const result = await getTransactionStatus(txHash);
 
 ### Official Documentation
 
-- **Soroban Documentation**: https://soroban.stellar.org/docs
+- **Soroban Documentation**: https://developers.stellar.org/docs/
 - **Stellar CLI**: https://developers.stellar.org/docs/tools/developer-tools
 - **Stellar SDK**: https://stellar.github.io/js-stellar-sdk/
 

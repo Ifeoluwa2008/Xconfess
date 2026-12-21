@@ -1,13 +1,15 @@
 import { Logger, MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { SanitizationMiddleware } from './middleware/sanitization.middleware';
-import { RequestIdMiddleware } from './middleware/request-id.middleware'; // ADAPT: fix path if it lives elsewhere
+import { RequestIdMiddleware } from './middleware/request-id.middleware';
+import { RequestCancellationMiddleware } from './middleware/request-cancellation.middleware';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { getTypeOrmConfig } from './config/database.config';
-import { envValidationSchema } from './config/env.validation';
+import { validateEnvironment } from './config/env.validation';
 import appConfig from './config/app.config';
+import stellarReconciliationConfig from './config/stellar-reconciliation.config';
 import queryTimeoutConfig from './config/query-timeout.config';
 import requestSizeConfig from './config/request-size.config';
 import { UserModule } from './user/user.module';
@@ -50,6 +52,7 @@ import { FeatureFlagsModule } from './feature-flags/feature-flags.module';
 import { BookmarkModule } from './bookmark/bookmark.module';
 import { KeyRotationModule } from './key-rotation/key-rotation.module';
 import { AnalyticsModule } from './analytics/analytics.module';
+import { MediaModule } from './media/media.module';
 // ➩ Canonical queue stack: @nestjs/bullmq (BullMQ v4 + ioredis)
 // The legacy @nestjs/bull import has been removed. All queues use BullMQ.
 import { BullModule } from '@nestjs/bullmq';
@@ -59,6 +62,10 @@ import { HttpCacheInterceptor } from './common/interceptors/http-cache.intercept
 import { ResponseSizeInterceptor } from './common/interceptors/response-size.interceptor';
 import { RateLimitModule } from './rate-limit/rate-limit.module';
 import { RateLimitGuard } from './rate-limit/rate-limit.guard';
+import { OpsModule } from './ops/ops.module';
+import { MaintenanceModeGuard } from './ops/maintenance-mode.guard';
+import { TestingFixturesModule } from './testing-fixtures/testing-fixtures.module';
+import { ShutdownCoordinator } from './shutdown/shutdown-coordinator';
 
 @Module({
   imports: [
@@ -68,13 +75,13 @@ import { RateLimitGuard } from './rate-limit/rate-limit.guard';
       load: [
         throttleConfig,
         appConfig,
+        stellarReconciliationConfig,
         exportConfig,
         integrityConfig,
         queryTimeoutConfig,
         requestSizeConfig,
       ],
-      validationSchema: envValidationSchema,
-      validationOptions: { abortEarly: false },
+      validate: validateEnvironment,
     }),
     CSRFModule,
     ThrottlerModule.forRootAsync({
@@ -154,8 +161,12 @@ import { RateLimitGuard } from './rate-limit/rate-limit.guard';
     EventEmitterModule.forRoot(),
     ScheduleModule.forRoot(),
     RateLimitModule,
+    OpsModule,
+    TestingFixturesModule,
+    ApiVersioningModule,
     HealthModule,
     AnalyticsModule,
+    MediaModule,
     UserModule,
     AuthModule,
     CapabilitiesModule,
@@ -188,12 +199,17 @@ import { RateLimitGuard } from './rate-limit/rate-limit.guard';
   controllers: [AppController],
   providers: [
     AppService,
+    ShutdownCoordinator,
     // Issue: layered, abuse-resistant rate limiting by anonymous identity,
     // account, IP reputation, route cost, and trusted admin bypasses.
     // Replaces the IP-only ThrottlerGuard as the global guard.
     {
       provide: APP_GUARD,
       useClass: RateLimitGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: MaintenanceModeGuard,
     },
     {
       provide: APP_INTERCEPTOR,
@@ -231,6 +247,7 @@ export class AppModule implements NestModule {
     // tokens on cookie-authenticated mutations.
     consumer.apply(
       RequestIdMiddleware,
+      RequestCancellationMiddleware,
       ContentTypeLimitsMiddleware,
       SanitizationMiddleware,
       CSRFMiddleware,

@@ -18,12 +18,7 @@ import {
   NotificationDeliveryOutcome,
   NotificationDeliveryState,
 } from '../delivery-state';
-
-interface ChannelPreferences {
-  inApp?: boolean;
-  email?: boolean;
-  push?: boolean;
-}
+import { getNotificationChannelPreferences } from '../notification-channel-preferences';
 
 @Injectable()
 export class NotificationService {
@@ -133,7 +128,11 @@ export class NotificationService {
     }
 
     if (userId) {
-      const canDeliver = await this.shouldDeliverEmail(userId, type);
+      const canDeliver = await this.shouldDeliverEmail(
+        userId,
+        type,
+        payload?.metadata?.topic,
+      );
       if (!canDeliver) {
         this.appLogger.warn(
           `enqueueNotification skipped (email preference disabled): type=${type} userId=${userId}`,
@@ -181,9 +180,21 @@ export class NotificationService {
    * Check whether a user should receive a realtime (in-app/WebSocket) notification.
    * Pulls fresh preferences from DB to avoid stale cached decisions.
    */
-  async shouldDeliverRealtime(userId: string, type: string): Promise<boolean> {
+  async shouldDeliverRealtime(
+    userId: string,
+    type: string,
+    topic?: string,
+  ): Promise<boolean> {
     try {
       const preference = await this.getUserPreference(userId);
+      const topicPreference = await this.getTopicPreferenceForUser(
+        userId,
+        topic,
+        preference,
+      );
+      if (topicPreference?.muted) return false;
+      if (topicPreference?.priority) return true;
+
       if (!preference.enableInAppNotifications) return false;
 
       const channelPrefs = await this.getUserChannelPreferences(
@@ -205,36 +216,44 @@ export class NotificationService {
    * Check whether a user should receive an email notification.
    * Pulls fresh preferences from DB to avoid stale cached decisions.
    */
-  async shouldDeliverEmail(userId: string, type: string): Promise<boolean> {
-    try {
-      const preference = await this.getUserPreference(userId);
-      if (!preference.enableEmailNotifications || !preference.emailAddress) {
-        return false;
-      }
+  async shouldDeliverEmail(
+    userId: string,
+    type: string,
+    topic?: string,
+  ): Promise<boolean> {
+    const preference = await this.getUserPreference(userId);
+    const topicPreference = await this.getTopicPreferenceForUser(
+      userId,
+      topic,
+      preference,
+    );
+    if (topicPreference?.muted) return false;
+    if (topicPreference?.priority) return true;
 
-      if (
-        type === NotificationType.NEW_MESSAGE &&
-        !preference.emailNewMessage
-      ) {
-        return false;
-      }
-      if (
-        type === NotificationType.MESSAGE_BATCH &&
-        !preference.emailMessageBatch
-      ) {
-        return false;
-      }
-
-      const channelPrefs = await this.getUserChannelPreferences(
-        userId,
-        type as NotificationType,
-      );
-      if (channelPrefs && !channelPrefs.email) return false;
-
-      return true;
-    } catch {
+    if (!preference.enableEmailNotifications || !preference.emailAddress) {
       return false;
     }
+
+    if (
+      type === NotificationType.NEW_MESSAGE &&
+      !preference.emailNewMessage
+    ) {
+      return false;
+    }
+    if (
+      type === NotificationType.MESSAGE_BATCH &&
+      !preference.emailMessageBatch
+    ) {
+      return false;
+    }
+
+    const channelPrefs = await this.getUserChannelPreferences(
+      userId,
+      type as NotificationType,
+    );
+    if (channelPrefs && !channelPrefs.email) return false;
+
+    return true;
   }
 
   async createNotification(
@@ -262,23 +281,35 @@ export class NotificationService {
     }
 
     const preference = await this.getUserPreference(dto.userId);
+    const topicPreference = await this.getTopicPreferenceForUser(
+      dto.userId,
+      dto.metadata?.topic,
+      preference,
+    );
+    if (topicPreference?.muted) return null;
 
     // Check if user wants this type of notification (NotificationPreference table)
-    if (!this.shouldSendNotification(preference, dto.type)) {
+    if (
+      !topicPreference?.priority &&
+      !this.shouldSendNotification(preference, dto.type)
+    ) {
       return null;
     }
 
     // Check user-level notification preferences (category × channel matrix)
     const channelPrefs = await this.getUserChannelPreferences(dto.userId, dto.type);
-    if (channelPrefs && !channelPrefs.inApp) {
+    if (!topicPreference?.priority && channelPrefs && !channelPrefs.inApp) {
       return null;
     }
 
     // Check if we're in quiet hours (check both preference systems)
-    if (this.isQuietHours(preference)) {
+    if (!topicPreference?.priority && this.isQuietHours(preference)) {
       return null;
     }
-    if (await this.isQuietHoursForUser(dto.userId)) {
+    if (
+      !topicPreference?.priority &&
+      (await this.isQuietHoursForUser(dto.userId))
+    ) {
       return null;
     }
 
@@ -543,45 +574,16 @@ export class NotificationService {
     });
   }
 
-  private getCategoryKey(type: NotificationType): string | null {
-    switch (type) {
-      case NotificationType.NEW_MESSAGE:
-      case NotificationType.MESSAGE_BATCH:
-        return 'messages';
-      case NotificationType.MENTION:
-        return 'mentions';
-      case NotificationType.COMMENT_REPLY:
-        return 'comments';
-      case NotificationType.SYSTEM:
-        return 'system';
-      default:
-        return null;
-    }
-  }
-
   private async getUserChannelPreferences(
     userId: string,
     type: NotificationType,
   ): Promise<{ inApp: boolean; email: boolean; push: boolean } | null> {
-    try {
-      const user = await this.userRepository.findOne({ where: { id: Number(userId) } });
-      if (!user) return null;
+    const user = await this.userRepository.findOne({
+      where: { id: Number(userId) },
+    });
+    if (!user) return null;
 
-      const prefs = user.notificationPreferences || {};
-      const categoryKey = this.getCategoryKey(type);
-      if (!categoryKey) return null;
-
-      const channels: ChannelPreferences = prefs[categoryKey];
-      if (!channels) return null;
-
-      return {
-        inApp: channels.inApp !== false,
-        email: channels.email !== false,
-        push: channels.push !== false,
-      };
-    } catch {
-      return null;
-    }
+    return getNotificationChannelPreferences(user.notificationPreferences, type);
   }
 
   private shouldSendNotification(
@@ -598,6 +600,29 @@ export class NotificationService {
       default:
         return true;
     }
+  }
+
+  private async getTopicPreferenceForUser(
+    userId: string,
+    topic: string | undefined,
+    preference: NotificationPreference,
+  ): Promise<{ muted?: boolean; priority?: boolean } | undefined> {
+    if (!topic) return undefined;
+
+    const legacyPreference = preference.topicPreferences?.[topic];
+    const user = await this.userRepository.findOne({
+      where: { id: Number(userId) },
+    });
+    const userPreference =
+      user?.notificationPreferences?.topicPreferences?.[topic];
+
+    if (!legacyPreference && !userPreference) return undefined;
+    return {
+      muted: Boolean(legacyPreference?.muted || userPreference?.muted),
+      priority: Boolean(
+        legacyPreference?.priority || userPreference?.priority,
+      ),
+    };
   }
 
   private shouldSendEmail(

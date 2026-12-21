@@ -1,105 +1,54 @@
-# API Artifact Generation
+# Service-to-Service Authentication for Internal Jobs
 
-This document explains how OpenAPI-generated client files are produced, when to
-regenerate them, and how CI detects drift.
+Internal job callbacks and administrative automation must authenticate with a
+narrowly scoped **service credential** that is distinct from browser cookies
+and user JWTs. Service credentials are never accepted on public user routes.
 
-## What are API artifacts?
+## Credential contract
 
-The backend exposes a Swagger/OpenAPI spec at `GET /api` when running locally. A
-generation script (`xconfess-frontend/scripts/generate-openapi-client.ts`) reads
-this spec and produces typed TypeScript wrappers in:
+A service credential is presented via the `X-Service-Credential` header (or the
+`Authorization: Service <token>` scheme) and carries:
 
-```
-xconfess-frontend/app/lib/api/generated/
-  types.ts       — TypeScript interfaces for all API request/response schemas
-  api.ts         — Typed wrapper functions for every route
-  index.ts       — Re-export barrel
+- `serviceId` — stable identifier for the calling internal job/automation.
+- `scopes` — explicit list of operations the credential may perform
+  (e.g. `jobs:callback`, `admin:automation`). Scopes are verified per operation;
+  a credential lacking the required scope is rejected with `403`.
+- `keyId` — identifier of the active signing key, enabling rotation.
+- `issuedAt` / `expiresAt` — short-lived validity window.
+- `nonce` — unique per request, used for replay protection.
 
-scripts/.api-snapshot.json — Committed snapshot used by the drift check
-```
+## Rotation
 
-The generated TypeScript files are intentionally gitignored (they require a live
-backend to produce). The snapshot (`scripts/.api-snapshot.json`) is committed and
-records the controller route count at last generation time so CI can detect drift
-without running a backend.
+Keys are referenced by `keyId`. During rotation, both the previous and the new
+key are accepted until the previous key's `expiresAt` passes; after that the
+previous `keyId` is rejected. Rotating a credential does not require downtime.
 
-## When to regenerate
+## Replay protection
 
-Regenerate whenever you:
+Each credential includes a `nonce` and a short `expiresAt`. The verifier records
+seen nonces for the credential's validity window and rejects any repeated
+nonce with `401`. Requests outside the validity window are rejected.
 
-- Add, remove, or rename a backend API endpoint
-- Change a request or response DTO that appears in the Swagger spec
-- Add a new controller
+## Failure handling and logging
 
-## How to regenerate
+Every failure path (missing header, malformed credential, unknown `keyId`,
+expired credential, replayed nonce, insufficient scope) returns a generic error
+and **redacts the credential value** from logs. The raw credential must never be
+written to application logs, error messages, or audit records.
 
-1. Start the full stack:
-   ```bash
-   npm run dev:services
-   npm run dev:check
-   npm run dev:backend
-   ```
+## Public route boundary
 
-2. In another terminal, run the generator:
-   ```bash
-   npx tsx xconfess-frontend/scripts/generate-openapi-client.ts
-   ```
+Service credentials are only honored by internal job and administrative
+endpoints. Public user routes ignore and reject service credentials, so a
+service credential can never be used to impersonate a user or bypass user
+session/JWT checks.
 
-3. Update the drift snapshot:
-   ```bash
-   bash scripts/check-openapi-drift.sh --update-snapshot
-   ```
+## Testing
 
-4. Verify the drift check passes:
-   ```bash
-   bash scripts/check-openapi-drift.sh
-   ```
+Automated coverage uses synthetic fixtures only (no production credentials,
+data, or network access) and covers:
 
-5. Commit the updated snapshot:
-   ```bash
-   git add scripts/.api-snapshot.json
-   git commit -m "chore: update OpenAPI snapshot after route changes"
-   ```
-
-## How drift detection works
-
-`scripts/check-openapi-drift.sh` runs four checks:
-
-1. **Snapshot exists** — the `.api-snapshot.json` file is present.
-2. **Generated files exist** — `types.ts`, `api.ts`, and `index.ts` are present.
-3. **Route count consistency** — counts `@Get()`, `@Post()`, etc. decorators in all
-   `*.controller.ts` files and compares against the snapshot's `controllerRouteCount`.
-   A mismatch means a route was added or removed without regenerating.
-4. **Freshness check** — warns (but does not fail) if any controller file is newer
-   than the generated `api.ts`.
-
-The script is intentionally conservative in CI: it does not start the backend to
-fetch a live spec (that would require a running server). Instead it validates that
-the committed artifacts are internally consistent with the source.
-
-## CI integration
-
-The drift check runs as part of `npm run ci:contract` via the contracts job in
-`.github/workflows/ci.yml`. A failed check blocks merging.
-
-To add it to the apps job, append to `.github/workflows/ci.yml`:
-
-```yaml
-- name: Check OpenAPI artifact drift
-  run: bash scripts/check-openapi-drift.sh
-```
-
-## Contract ABI drift (Soroban)
-
-ABI drift for Soroban contracts is handled separately by
-`xconfess-contracts/scripts/check-abi-drift.sh`. See
-`docs/contract-abi-reference.md` for details.
-
-## Troubleshooting
-
-| Symptom | Fix |
-|---------|-----|
-| `Missing snapshot` error | Run generation script then `--update-snapshot` |
-| `Route count mismatch` in CI | Regenerate client locally and commit updated files |
-| `Missing generated files` | Run `npx tsx xconfess-frontend/scripts/generate-openapi-client.ts` |
-| Generator fails with `Failed to fetch OpenAPI spec` | Make sure the backend is running on `http://localhost:5000` |
+- success path for an authorized internal job callback,
+- authorization/privacy boundaries (wrong scope, public route rejection),
+- retry/failure behavior (expired credential, replayed nonce, rotation window),
+- log redaction of the credential on every failure path.

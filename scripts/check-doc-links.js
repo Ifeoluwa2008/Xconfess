@@ -125,20 +125,61 @@ function resolveLocalTarget(root, sourceFile, target) {
   return {};
 }
 
-async function checkExternal(url, fetchImpl = fetch) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    let response = await fetchImpl(url, { method: 'HEAD', redirect: 'follow', signal: controller.signal });
-    if (response.status === 405 || response.status === 501) {
-      response = await fetchImpl(url, { method: 'GET', redirect: 'follow', signal: controller.signal });
-      await response.body?.cancel();
+function requestWithNodeHttp(url, method, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const client = url.startsWith('https:') ? require('node:https') : require('node:http');
+    const request = client.request(url, { method }, (response) => {
+      response.resume();
+      resolve({ status: response.statusCode, location: response.headers.location });
+    });
+    const timer = setTimeout(() => {
+      request.destroy(new Error(`timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    request.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    request.once('response', () => clearTimeout(timer));
+    request.end();
+  });
+}
+
+async function requestExternal(url, method, timeoutMs) {
+  let current = url;
+  for (let redirects = 0; redirects <= 5; redirects += 1) {
+    const response = await requestWithNodeHttp(current, method, timeoutMs);
+    if (response.status >= 300 && response.status < 400 && response.location) {
+      current = new URL(response.location, current).href;
+      continue;
     }
-    return response.ok ? null : `HTTP ${response.status}`;
+    return response;
+  }
+  throw new Error('too many redirects');
+}
+
+async function checkExternal(url, fetchImpl) {
+  try {
+    if (fetchImpl) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+      try {
+        let response = await fetchImpl(url, { method: 'HEAD', redirect: 'follow', signal: controller.signal });
+        if (response.status === 405 || response.status === 501) {
+          response = await fetchImpl(url, { method: 'GET', redirect: 'follow', signal: controller.signal });
+          await response.body?.cancel();
+        }
+        return response.ok ? null : `HTTP ${response.status}`;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    let response = await requestExternal(url, 'HEAD', TIMEOUT_MS);
+    if (response.status === 405 || response.status === 501) {
+      response = await requestExternal(url, 'GET', TIMEOUT_MS);
+    }
+    return response.status >= 200 && response.status < 300 ? null : `HTTP ${response.status}`;
   } catch (error) {
     return error.name === 'AbortError' ? `timed out after ${TIMEOUT_MS}ms` : error.message;
-  } finally {
-    clearTimeout(timer);
   }
 }
 

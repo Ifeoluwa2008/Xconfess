@@ -1,14 +1,13 @@
 import {
   DataSource,
   Repository,
-  FindOptionsWhere,
-  ILike,
   SelectQueryBuilder,
 } from 'typeorm';
 import { Injectable } from '@nestjs/common';
 import { AnonymousConfession } from '../entities/confession.entity';
 import { SearchConfessionDto } from '../dto/search-confession.dto';
 import { decodeCursor, encodeCursor } from '../../common/pagination';
+import { ModerationStatus } from '../../moderation/ai-moderation.service';
 
 /**
  * Repository for handling database operations related to anonymous confessions.
@@ -33,6 +32,20 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
     return qb.andWhere(`${alias}.isDeleted = false`);
   }
 
+  private excludeExpired(
+    qb: SelectQueryBuilder<AnonymousConfession>,
+    alias = 'confession',
+  ): SelectQueryBuilder<AnonymousConfession> {
+    return qb
+      .andWhere(`${alias}.status != :expiredStatus`, {
+        expiredStatus: 'expired',
+      })
+      .andWhere(
+        `(${alias}.expiresAt IS NULL OR ${alias}.expiresAt > :now)`,
+        { now: new Date() },
+      );
+  }
+
   /**
    * Find a confession by its ID with its reactions.
    * Excludes soft-deleted confessions.
@@ -40,10 +53,11 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
    * @returns The confession with its reactions, or null if not found
    */
   async findByIdWithReactions(id: string): Promise<AnonymousConfession | null> {
-    return this.findOne({
-      where: { id, isDeleted: false },
-      relations: ['reactions'],
-    });
+    const qb = this.createQueryBuilder('confession')
+      .leftJoinAndSelect('confession.reactions', 'reactions')
+      .where('confession.id = :id', { id })
+      .andWhere('confession.isDeleted = false');
+    return this.excludeExpired(qb).getOne();
   }
 
   /**
@@ -60,10 +74,17 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
       .where('confession.message ILIKE :searchTerm', {
         searchTerm: `%${searchTerm}%`,
       })
+      .andWhere('confession.isHidden = false')
+      .andWhere('confession.moderationStatus IN (:...statuses)', {
+        statuses: [ModerationStatus.APPROVED, ModerationStatus.PENDING],
+      })
       .andWhere(
         "(anonymousUser.userLinks IS NULL OR anonymousUser.userLinks = '{}' OR user.privacy_settings IS NULL OR user.privacy_settings->>'isDiscoverable' = 'true' OR JSON_TYPE(user.privacy_settings, '$.isDiscoverable') IS NULL)",
       );
-    return this.excludeDeleted(qb).orderBy('confession.created_at', 'DESC').getMany();
+    this.excludeExpired(qb);
+    return this.excludeDeleted(qb)
+      .orderBy('confession.created_at', 'DESC')
+      .getMany();
   }
 
   /**
@@ -136,10 +157,12 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
         'confession.isAnchored',
         'confession.stellarTxHash',
         'confession.moderationStatus',
+        'confession.requiresReview',
         'reactions.id',
         'reactions.emoji',
         'reactions.createdAt',
       ]);
+    this.excludeExpired(queryBuilder);
 
     // Apply anonymous-only filter if requested
     if (dto?.anonymousOnly) {
@@ -172,6 +195,7 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
       .andWhere(
         "(anonymousUser.userLinks IS NULL OR anonymousUser.userLinks = '{}' OR user.privacy_settings IS NULL OR user.privacy_settings->>'isDiscoverable' = 'true' OR JSON_TYPE(user.privacy_settings, '$.isDiscoverable') IS NULL)",
       );
+    this.excludeExpired(totalQuery);
 
     if (dto?.anonymousOnly) {
       totalQuery.andWhere('userLinks.id IS NULL');
@@ -248,12 +272,17 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
         'confession.isAnchored',
         'confession.stellarTxHash',
         'confession.moderationStatus',
+        'confession.requiresReview',
         'reactions.id',
         'reactions.emoji',
         'reactions.createdAt',
       ]);
 
+    this.excludeExpired(queryBuilder);
+
     // Apply anonymous-only filter if requested
+    this.excludeExpired(totalQuery);
+
     if (dto?.anonymousOnly) {
       queryBuilder.andWhere('userLinks.id IS NULL');
     }
@@ -292,7 +321,7 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
   }
 
   /**
-   * Find recent confessions with pagination. Excludes soft-deleted confessions.
+   * Find recent public confessions with pagination.
    * @param page The page number (1-based)
    * @param limit The number of items per page
    * @returns Array of confessions for the specified page
@@ -301,15 +330,17 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
     page: number = 1,
     limit: number = 10,
   ): Promise<AnonymousConfession[]> {
-    return this.find({
-      where: { isDeleted: false },
-      order: {
-        created_at: 'DESC',
-      },
-      skip: (page - 1) * limit,
-      take: limit,
-      relations: ['reactions'],
-    });
+    const qb = this.createQueryBuilder('confession')
+      .leftJoinAndSelect('confession.reactions', 'reactions')
+      .where('confession.isDeleted = false')
+      .andWhere('confession.isHidden = false')
+      .andWhere('confession.moderationStatus IN (:...statuses)', {
+        statuses: [ModerationStatus.APPROVED, ModerationStatus.PENDING],
+      })
+      .orderBy('confession.created_at', 'DESC')
+      .skip((page - 1) * limit)
+      .take(limit);
+    return this.excludeExpired(qb).getMany();
   }
 
   /**
@@ -317,7 +348,9 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
    * @returns The total count of confessions
    */
   async countTotal(): Promise<number> {
-    return this.count({ where: { isDeleted: false } });
+    const qb = this.createQueryBuilder('confession')
+      .where('confession.isDeleted = false');
+    return this.excludeExpired(qb).getCount();
   }
 
   /**
@@ -362,7 +395,7 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
     const resolvedStartAt = startAt ?? new Date(todayUTC - 24 * 60 * 60 * 1000);
     const resolvedEndAt = endAt ?? new Date(todayUTC + 24 * 60 * 60 * 1000);
 
-    return this.createQueryBuilder('confession')
+    const qb = this.createQueryBuilder('confession')
       .leftJoin('confession.anonymousUser', 'anonymousUser')
       .leftJoin('anonymousUser.userLinks', 'userLinks')
       .leftJoin('userLinks.user', 'user')
@@ -376,6 +409,7 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
         'confession.isAnchored',
         'confession.stellarTxHash',
         'confession.moderationStatus',
+        'confession.requiresReview',
         'reactions.id',
         'reactions.emoji',
         'reactions.createdAt',
@@ -392,6 +426,10 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
       })
       .andWhere('confession.created_at < :endAt', { endAt: resolvedEndAt })
       .andWhere('confession.isDeleted = false')
+      .andWhere('confession.isHidden = false')
+      .andWhere('confession.moderationStatus IN (:...statuses)', {
+        statuses: [ModerationStatus.APPROVED, ModerationStatus.PENDING],
+      })
       .andWhere(
         "(anonymousUser.userLinks IS NULL OR anonymousUser.userLinks = '{}' OR user.privacy_settings IS NULL OR user.privacy_settings->>'isDiscoverable' = 'true' OR JSON_TYPE(user.privacy_settings, '$.isDiscoverable') IS NULL)",
       )
@@ -399,8 +437,9 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
       .orderBy('trending_score', 'DESC')
       .limit(limit)
       .setParameter('startAt', resolvedStartAt.toISOString())
-      .setParameter('endAt', resolvedEndAt.toISOString())
-      .getMany();
+      .setParameter('endAt', resolvedEndAt.toISOString());
+    this.excludeExpired(qb);
+    return qb.getMany();
   }
 
   /**
@@ -452,10 +491,12 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
         'confession.isAnchored',
         'confession.stellarTxHash',
         'confession.moderationStatus',
+        'confession.requiresReview',
         'reactions.id',
         'reactions.emoji',
         'reactions.createdAt',
       ]);
+    this.excludeExpired(queryBuilder);
 
     if (parsedCursor) {
       queryBuilder.andWhere(
@@ -487,6 +528,7 @@ export class AnonymousConfessionRepository extends Repository<AnonymousConfessio
       .andWhere(
         "(anonymousUser.userLinks IS NULL OR anonymousUser.userLinks = '{}' OR user.privacy_settings IS NULL OR user.privacy_settings->>'isDiscoverable' = 'true' OR JSON_TYPE(user.privacy_settings, '$.isDiscoverable') IS NULL)",
       );
+    this.excludeExpired(totalQuery);
 
     const [items, total] = await Promise.all([
       queryBuilder.getMany(),

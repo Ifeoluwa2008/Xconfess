@@ -447,7 +447,7 @@ stellar contract deploy \
 ## 📚 Additional Resources
 
 - [Stellar Contract Deploy Docs](https://developers.stellar.org/docs/build/smart-contracts)
-- [Soroban CLI Reference](https://soroban.stellar.org/docs/learn/storing-data)
+- [Soroban CLI Reference](https://developers.stellar.org/docs/)
 - [Stellar Laboratory](https://laboratory.stellar.org/)
 - [Horizon API Docs](https://developers.stellar.org/api/)
 

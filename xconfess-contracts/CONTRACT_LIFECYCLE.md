@@ -6,7 +6,7 @@ This document provides comprehensive guidance on contract initialization, admini
 
 - [Overview](#overview)
 - [Contract Initialization](#contract-initialization)
-- [Administrative Functions](#administrative-functions)
+- [Administrative Capabilities](#administrative-capabilities)
 - [Lifecycle Management](#lifecycle-management)
 - [Security Considerations](#security-considerations)
 - [Troubleshooting](#troubleshooting)
@@ -540,8 +540,8 @@ stellar contract invoke \
 ## Additional Resources
 
 - [Stellar Contract Documentation](https://developers.stellar.org/docs/build/smart-contracts)
-- [Soroban SDK Reference](https://soroban.stellar.org/docs/)
-- [xConfess Contract Repository](https://github.com/xconfess/contracts)
-- [Security Audit Reports](../docs/security-audits/)
+- [Soroban SDK Reference](https://developers.stellar.org/docs/)
+- [xConfess Contract Repository](https://github.com/Xconfess/Xconfess/tree/main/xconfess-contracts)
+- [Security Audit Suppressions](../docs/SECURITY_AUDIT_SUPPRESSIONS.md)
 
 For specific implementation details, refer to individual contract source files and their respective documentation.

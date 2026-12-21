@@ -13,7 +13,7 @@ import {
   encodeCursor,
   CursorPaginatedResponseDto,
 } from '../common/pagination';
-import { Brackets } from 'typeorm';
+import { Brackets, Not, Raw } from 'typeorm';
 import { AnonymousConfessionRepository } from './repository/confession.repository';
 import { CreateConfessionDto } from './dto/create-confession.dto';
 import { GetConfessionsByTagDto } from './dto/get-confessions-by-tag.dto';
@@ -61,6 +61,7 @@ import { SearchOutboxAction } from '../search-discovery/entities/search-index-ou
 import { TopicService } from '../topic/topic.service';
 import { Tag } from './entities/tag.entity';
 import { randomBytes } from 'crypto';
+import { ConfessionRevisionService } from './confession-revision.service';
 
 export interface ArchiveActor {
   id?: string | number | null;
@@ -92,6 +93,8 @@ export class ConfessionService {
     private readonly searchOutboxService?: SearchIndexOutboxService,
     @Optional()
     private readonly topicService?: TopicService,
+    @Optional()
+    private readonly confessionRevisionService?: ConfessionRevisionService,
   ) {}
 
   private get aesKey(): string {
@@ -153,6 +156,7 @@ export class ConfessionService {
         gender: dto.gender ?? null,
         tags: dto.tags ?? null,
         stellarTxHash: dto.stellarTxHash ?? null,
+        expiry: dto.expiry ?? 'never',
       });
 
       const idempotencyResult = await this.idempotencyService.check(
@@ -190,6 +194,18 @@ export class ConfessionService {
 
     // No idempotency key – run creation directly (legacy / optional path).
     return this.executeCreate(dto, msg, manager, walletAddress);
+  }
+
+  private getExpiryDate(
+    expiry: 'never' | '24h' | '7d' | '30d',
+  ): Date | null {
+    const durationMs: Record<'24h' | '7d' | '30d', number> = {
+      '24h': 24 * 60 * 60 * 1000,
+      '7d': 7 * 24 * 60 * 60 * 1000,
+      '30d': 30 * 24 * 60 * 60 * 1000,
+    };
+    if (expiry === 'never') return null;
+    return new Date(Date.now() + durationMs[expiry]);
   }
 
   /**
@@ -264,6 +280,8 @@ export class ConfessionService {
         seriesHandle: dto.seriesHandle
           ? dto.seriesHandle.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 64)
           : null,
+        expiryPolicy: dto.expiry ?? 'never',
+        expiresAt: this.getExpiryDate(dto.expiry ?? 'never'),
         ...stellarData,
         ...(dto.idempotencyKey ? { idempotencyKey: dto.idempotencyKey } : {}),
       });
@@ -458,6 +476,11 @@ export class ConfessionService {
       .leftJoin('userLinks.user', 'linked_user')
       .andWhere('confession.isDeleted = false')
       .andWhere('confession.isHidden = false')
+      .andWhere("confession.status != 'expired'")
+      .andWhere(
+        '(confession.expiresAt IS NULL OR confession.expiresAt > :now)',
+        { now: new Date() },
+      )
       .andWhere('confession.moderationStatus IN (:...statuses)', {
         statuses: [ModerationStatus.APPROVED, ModerationStatus.PENDING],
       })
@@ -505,6 +528,7 @@ export class ConfessionService {
         'confession.isAnchored',
         'confession.stellarTxHash',
         'confession.moderationStatus',
+        'confession.requiresReview',
         'reactions.id',
         'reactions.emoji',
         'reactions.createdAt',
@@ -589,7 +613,7 @@ export class ConfessionService {
     return response;
   }
 
-  async update(id: string, dto: UpdateConfessionDto) {
+  async update(id: string, dto: UpdateConfessionDto, editorAnonUserId?: string) {
     const existing = await this.confessionRepo.findOne({
       where: { id, isDeleted: false },
     });
@@ -603,16 +627,31 @@ export class ConfessionService {
       const moderationResult =
         await this.aiModerationService.moderateContent(sanitized);
 
-      dto.message = encryptConfession(sanitized, this.aesKey);
-      assertEncryptedBeforeSave(dto.message);
-      await this.confessionRepo.update(id, {
-        ...dto,
-        moderationScore: moderationResult.score,
-        moderationFlags: moderationResult.flags as any,
-        moderationStatus: moderationResult.status as any,
-        requiresReview: moderationResult.requiresReview,
-        isHidden: moderationResult.status === ModerationStatus.REJECTED,
-        moderationDetails: moderationResult.details,
+      const encryptedNew = encryptConfession(sanitized, this.aesKey);
+      assertEncryptedBeforeSave(encryptedNew);
+
+      // Record the previous version atomically with the update
+      await this.confessionRepo.manager.transaction(async (manager) => {
+        if (this.confessionRevisionService) {
+          const previousPlaintext = decryptConfession(existing.message, this.aesKey);
+          await this.confessionRevisionService.recordRevision(
+            manager,
+            id,
+            previousPlaintext,
+            editorAnonUserId ?? existing.anonymousUserId ?? null,
+            'owner_edit',
+          );
+        }
+        await manager.update(AnonymousConfession, id, {
+          ...dto,
+          message: encryptedNew,
+          moderationScore: moderationResult.score,
+          moderationFlags: moderationResult.flags as any,
+          moderationStatus: moderationResult.status as any,
+          requiresReview: moderationResult.requiresReview,
+          isHidden: moderationResult.status === ModerationStatus.REJECTED,
+          moderationDetails: moderationResult.details,
+        });
       });
 
       // Log the moderation
@@ -646,6 +685,12 @@ export class ConfessionService {
         deletedBy: deletedBy || null,
       });
 
+      // Apply retention policy: redact all revision history when the
+      // parent is deleted so prior text cannot be recovered.
+      if (this.confessionRevisionService) {
+        await this.confessionRevisionService.redactRevisions(id, manager);
+      }
+
       if (this.searchOutboxService) {
         await this.searchOutboxService.enqueueIndexChange(
           manager,
@@ -656,6 +701,7 @@ export class ConfessionService {
         );
       }
     });
+    await this.invalidateConfessionCache();
 
     return { message: 'Confession soft-deleted', id };
   }
@@ -738,11 +784,23 @@ export class ConfessionService {
     });
     if (!existing)
       throw new NotFoundException(`Soft-deleted confession ${id} not found`);
-    await this.confessionRepo.update(id, {
-      isDeleted: false,
-      deletedAt: null,
-      deletedBy: null,
+    await this.confessionRepo.manager.transaction(async (manager) => {
+      await manager.update(AnonymousConfession, id, {
+        isDeleted: false,
+        deletedAt: null,
+        deletedBy: null,
+      });
+      if (this.searchOutboxService) {
+        await this.searchOutboxService.enqueueIndexChange(
+          manager,
+          'CONFESSION',
+          id,
+          SearchOutboxAction.INDEX_UPSERT,
+          { confessionId: id, restoredAt: new Date() },
+        );
+      }
     });
+    await this.invalidateConfessionCache();
     return { message: 'Confession restored', id };
   }
 
@@ -829,6 +887,13 @@ export class ConfessionService {
   async search(dto: SearchConfessionDto) {
     if (!dto.q.trim())
       throw new BadRequestException('Search term cannot be empty');
+
+    // Validate search cost before database execution
+    const maxCost = this.configService.get('app.searchMaxCostPerRequest', 100);
+    if (maxCost > 0) {
+      validateSearchCost(dto, { maxCostPerRequest: maxCost });
+    }
+
     const limit =
       typeof dto.limit === 'number' ? dto.limit : Number(dto.limit) || 10;
     const sampled = this.shouldSampleSearch();
@@ -875,6 +940,13 @@ export class ConfessionService {
   async fullTextSearch(dto: SearchConfessionDto) {
     if (!dto.q.trim())
       throw new BadRequestException('Search term cannot be empty');
+
+    // Validate search cost before database execution
+    const maxCost = this.configService.get('app.searchMaxCostPerRequest', 100);
+    if (maxCost > 0) {
+      validateSearchCost(dto, { maxCostPerRequest: maxCost });
+    }
+
     const limit =
       typeof dto.limit === 'number' ? dto.limit : Number(dto.limit) || 10;
     const sampled = this.shouldSampleSearch();
@@ -958,7 +1030,17 @@ export class ConfessionService {
       throw new BadRequestException('Invalid share token');
     }
     const confession = await this.confessionRepo.findOne({
-      where: { shareToken: token, shareRevoked: false, isDeleted: false, isHidden: false },
+      where: {
+        shareToken: token,
+        shareRevoked: false,
+        isDeleted: false,
+        isHidden: false,
+        status: Not('expired'),
+        expiresAt: Raw(
+          (alias) => `(${alias} IS NULL OR ${alias} > :now)`,
+          { now: new Date() },
+        ),
+      },
     });
     if (!confession) throw new NotFoundException('Share link not found or revoked');
     return {
@@ -973,7 +1055,16 @@ export class ConfessionService {
     const normalized = handle.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 64);
     if (!normalized) throw new BadRequestException('Invalid series handle');
     const confessions = await this.confessionRepo.find({
-      where: { seriesHandle: normalized, isDeleted: false, isHidden: false },
+      where: {
+        seriesHandle: normalized,
+        isDeleted: false,
+        isHidden: false,
+        status: Not('expired'),
+        expiresAt: Raw(
+          (alias) => `(${alias} IS NULL OR ${alias} > :now)`,
+          { now: new Date() },
+        ),
+      },
       order: { created_at: 'ASC' },
     });
     return confessions.map((confession) => ({
@@ -983,16 +1074,45 @@ export class ConfessionService {
     }));
   }
 
+  private toPublicConfession(
+    confession: AnonymousConfession & { contentWarning?: boolean },
+  ) {
+    return {
+      id: confession.id,
+      message: confession.message,
+      gender: confession.gender,
+      created_at: confession.created_at,
+      view_count: confession.view_count,
+      isAnchored: confession.isAnchored,
+      stellarTxHash: confession.stellarTxHash,
+      anonymousUser: confession.anonymousUser,
+      reactions: confession.reactions,
+      contentWarning:
+        confession.contentWarning === true ||
+        confession.requiresReview === true ||
+        confession.moderationStatus === ModerationStatus.FLAGGED,
+    };
+  }
+
   async getConfessionByIdWithViewCount(id: string, req: Request) {
     const singleCacheKey = this.cacheService.buildKey('confession', id);
 
     const cached = await this.cacheService.get<any>(singleCacheKey);
     if (cached) {
-      return cached;
+      return this.toPublicConfession(cached);
     }
 
     const conf = await this.confessionRepo.findOne({
-      where: { id, isDeleted: false, isHidden: false },
+      where: {
+        id,
+        isDeleted: false,
+        isHidden: false,
+        status: Not('expired'),
+        expiresAt: Raw(
+          (alias) => `(${alias} IS NULL OR ${alias} > :now)`,
+          { now: new Date() },
+        ),
+      },
       relations: [
         'anonymousUser',
         'anonymousUser.userLinks',
@@ -1007,6 +1127,9 @@ export class ConfessionService {
         created_at: true,
         view_count: true,
         moderationStatus: true,
+        requiresReview: true,
+        isAnchored: true,
+        stellarTxHash: true,
         reactions: {
           id: true,
           emoji: true,
@@ -1037,38 +1160,25 @@ export class ConfessionService {
 
     if (await this.viewCache.checkAndMarkView(id, userOrIp)) {
       await this.confessionRepo.incrementViewCountAtomically(id);
-      const updated = await this.confessionRepo.findOne({
-        where: { id },
-        relations: [
-          'anonymousUser',
-          'anonymousUser.userLinks',
-          'anonymousUser.userLinks.user',
-          'reactions',
-          'reactions.anonymousUser',
-        ],
-      });
-      if (updated) {
-        const updatedAuthor = updated.anonymousUser?.userLinks?.[0]?.user;
-        if (updatedAuthor && !updatedAuthor.shouldShowReactions()) {
-          updated.reactions = [];
-        }
-        updated.message = decryptConfession(updated.message, this.aesKey);
-      }
+      conf.view_count = (conf.view_count ?? 0) + 1;
+      conf.message = decryptConfession(conf.message, this.aesKey);
+      const response = this.toPublicConfession(conf);
       await this.cacheService.set(
         singleCacheKey,
-        updated,
+        response,
         CACHE_TTL.CONFESSION_SINGLE,
       );
-      return updated;
+      return response;
     }
 
     conf.message = decryptConfession(conf.message, this.aesKey);
+    const response = this.toPublicConfession(conf);
     await this.cacheService.set(
       singleCacheKey,
-      conf,
+      response,
       CACHE_TTL.CONFESSION_SINGLE,
     );
-    return conf;
+    return response;
   }
 
   async getTrendingConfessions(window: string = '24h') {
@@ -1138,6 +1248,11 @@ export class ConfessionService {
     confession.requiresReview = false;
 
     const updated = await this.confessionRepo.save(confession);
+    await this.cacheService.del(this.cacheService.buildKey('confession', confessionId));
+    await this.cacheService.invalidateSegment(
+      'confessions',
+      'confession moderation status changed',
+    );
 
     const logs =
       await this.moderationRepoService.getLogsByConfession(confessionId);
@@ -1322,7 +1437,14 @@ export class ConfessionService {
   async findAll(): Promise<ConfessionResponseDto[]> {
     try {
       const confessions = await this.confessionRepo.find({
-        where: { isDeleted: false },
+        where: {
+          isDeleted: false,
+          status: Not('expired'),
+          expiresAt: Raw(
+            (alias) => `(${alias} IS NULL OR ${alias} > :now)`,
+            { now: new Date() },
+          ),
+        },
         order: { created_at: 'DESC' },
       });
 
@@ -1341,11 +1463,19 @@ export class ConfessionService {
   async findOne(id: string): Promise<ConfessionResponseDto> {
     try {
       const confession = await this.confessionRepo.findOne({
-        where: { id, isDeleted: false },
+        where: {
+          id,
+          isDeleted: false,
+          status: Not('expired'),
+          expiresAt: Raw(
+            (alias) => `(${alias} IS NULL OR ${alias} > :now)`,
+            { now: new Date() },
+          ),
+        },
       });
 
       if (!confession) {
-        throw new NotFoundException(`Confession with ID ${id} not found`);
+        throw new NotFoundException('Confession not found');
       }
 
       return this.toResponseDto(confession);
@@ -1539,6 +1669,10 @@ export class ConfessionService {
       message: String(decryptedMessage),
       createdAt: confession.created_at,
       updatedAt: confession.created_at,
+      isAnchored: confession.isAnchored ?? false,
+      stellarTxHash: confession.stellarTxHash ?? null,
+      stellarHash: confession.stellarHash ?? null,
+      anchoredAt: confession.anchoredAt ?? null,
     });
   }
 

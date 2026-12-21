@@ -355,7 +355,7 @@ docs/
 - [NestJS Guards Documentation](https://docs.nestjs.com/guards)
 - [TypeORM Migrations](https://typeorm.io/migrations)
 - [JWT Authentication](https://docs.nestjs.com/security/authentication)
-- [Project Issue Tracker](./issues)
+- Project Issue Tracker (GitHub Issues)
 
 ---
 

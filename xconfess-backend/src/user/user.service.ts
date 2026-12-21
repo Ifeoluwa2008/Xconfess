@@ -713,6 +713,8 @@ export class UserService {
         c.created_at,
         c.is_anchored,
         c.stellar_tx_hash,
+        c.expiry_policy,
+        c.expires_at,
         (SELECT COUNT(*)::int FROM reaction r WHERE r.confession_id = c.id) AS reaction_count,
         (SELECT COUNT(*)::int FROM comments com WHERE com."confessionId" = c.id AND com."isDeleted" = false) AS comment_count
       FROM anonymous_confessions c
@@ -735,6 +737,8 @@ export class UserService {
       createdAt: row.created_at,
       isAnchored: row.is_anchored === true,
       stellarTxHash: row.stellar_tx_hash,
+      expiryPolicy: row.expiry_policy ?? 'never',
+      expiresAt: row.expires_at,
     }));
 
     const confessions = Number(statsRow?.confessions ?? 0);
@@ -957,6 +961,92 @@ export class UserService {
     };
   }
 
+  async getUserArchive(
+    userId: number,
+    page: number,
+    limit: number,
+  ): Promise<{ data: any[]; meta: any }> {
+    const user = await this.findById(userId);
+    if (!user) throw new NotFoundException('User not found');
+
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.min(Math.max(1, limit), 25);
+    const offset = (safePage - 1) * safeLimit;
+    const anonRows = await this.userRepository.manager.query(
+      'SELECT anonymous_user_id as id FROM user_anonymous_users WHERE user_id = $1',
+      [userId],
+    );
+    const anonIds = anonRows.map((row: { id: string }) => row.id);
+
+    if (anonIds.length === 0) {
+      return {
+        data: [],
+        meta: {
+          total: 0,
+          page: safePage,
+          limit: safeLimit,
+          totalPages: 0,
+        },
+      };
+    }
+
+    const [totalRow] = await this.userRepository.manager.query(
+      `
+      SELECT COUNT(*)::int AS total
+      FROM anonymous_confessions c
+      WHERE c.anonymous_user_id = ANY($1)
+      `,
+      [anonIds],
+    );
+    const rows = await this.userRepository.manager.query(
+      `
+      SELECT
+        c.id,
+        c.message,
+        c.created_at,
+        c.status,
+        c.expires_at,
+        c."isDeleted",
+        c.is_hidden,
+        c.deleted_at
+      FROM anonymous_confessions c
+      WHERE c.anonymous_user_id = ANY($1)
+      ORDER BY c.created_at DESC, c.id DESC
+      LIMIT $2 OFFSET $3
+      `,
+      [anonIds, safeLimit, offset],
+    );
+
+    const data = rows.map((row: any) => {
+      let message: string;
+      try {
+        message = decryptConfession(row.message, this.aesKey);
+      } catch {
+        message = '[Encrypted]';
+      }
+      return {
+        id: row.id,
+        message,
+        createdAt: row.created_at,
+        status: row.status,
+        expiresAt: row.expires_at,
+        isArchived: row.isDeleted === true,
+        isHidden: row.is_hidden === true,
+        deletedAt: row.deleted_at,
+      };
+    });
+
+    return {
+      data,
+      meta: {
+        total: Number(totalRow?.total ?? 0),
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.ceil(Number(totalRow?.total ?? 0) / safeLimit),
+      },
+    };
+  }
+
   async getUserActivitiesList(
     userId: number,
     page: number,
@@ -1161,12 +1251,23 @@ export class UserService {
       );
     }
 
-    await this.dataExportService.cancelExportsForUser(
-      String(userId),
-      'privacy_settings_changed',
-    );
+    try {
+      await this.dataExportService.cancelExportsForUser(
+        String(userId),
+        'privacy_settings_changed',
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to cancel exports after personalization preference update: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      throw new InternalServerErrorException(
+        'Personalization preference was saved, but export cleanup failed. Retry the update.',
+      );
+    }
 
-    await this.invalidatePersonalizationCache(userId);
+    await this.invalidatePersonalizationCache(userId, true);
 
     this.logger.debug(
       `Personalization ${enabled ? 'enabled' : 'disabled'} for user ${userId}`,
@@ -1177,9 +1278,12 @@ export class UserService {
 
   /**
    * Drop cached discovery results for a user across all personalization
-   * namespaces. Failures are logged but never block the preference write.
+   * namespaces. Report failures so the caller can retry the idempotent update.
    */
-  async invalidatePersonalizationCache(userId: number): Promise<void> {
+  async invalidatePersonalizationCache(
+    userId: number,
+    throwOnFailure = false,
+  ): Promise<void> {
     if (!this.cacheManager) {
       return;
     }
@@ -1188,19 +1292,26 @@ export class UserService {
       (namespace) => `${namespace}:user:${userId}`,
     );
 
-    await Promise.all(
-      keys.map(async (key) => {
-        try {
-          await this.cacheManager!.del(key);
-        } catch (err) {
-          this.logger.warn(
-            `Failed to invalidate cache key ${key}: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        }
-      }),
+    const results = await Promise.allSettled(
+      keys.map((key) => this.cacheManager!.del(key)),
     );
+    const failures = results.flatMap((result, index) => {
+      if (result.status === 'fulfilled') return [];
+      this.logger.warn(
+        `Failed to invalidate cache key ${keys[index]}: ${
+          result.reason instanceof Error
+            ? result.reason.message
+            : String(result.reason)
+        }`,
+      );
+      return [result.reason];
+    });
+
+    if (failures.length > 0 && throwOnFailure) {
+      throw new InternalServerErrorException(
+        'Personalization preference was saved, but cache invalidation failed. Retry the update.',
+      );
+    }
   }
 
   // =========================

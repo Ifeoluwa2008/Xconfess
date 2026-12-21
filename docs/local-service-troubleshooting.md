@@ -94,7 +94,15 @@ Do **not** use `docker compose down --volumes`, `docker volume prune`, or remove
 `xconfess-postgres-data` / `xconfess-redis-data` as routine troubleshooting.
 Those actions permanently delete local database or Redis state. Use them only
 when you intentionally want a full local data reset and have confirmed no data
-needs to be kept.
+needs to be kept. For that case, prefer the guarded command:
+
+```bash
+npm run demo:reset -- --confirm-data-loss
+```
+
+The command only runs in local development, only targets the local Compose
+Postgres and Redis services, and never targets a configured remote database.
+It makes no changes without the explicit `--confirm-data-loss` flag.
 
 For startup prerequisites and normal commands, see the
 [Quick Start](../QUICK_START.md) and [Windows Setup](WINDOWS_SETUP.md).

@@ -64,7 +64,17 @@ helpers are:
 - Backend Swagger at `http://localhost:5000/api/api-docs` after the backend
   starts.
 
-For a clean local demo, reset the Docker volume if needed, then recreate the
+For a clean local demo, use the development-only reset command:
+
+```bash
+npm run demo:reset -- --confirm-data-loss
+```
+
+The command identifies the affected local Postgres, Redis, and Compose volumes.
+It refuses to run without `--confirm-data-loss`, in non-development
+environments, or when configured Postgres/Redis hosts or ports are not the
+local Compose services. It never targets a configured remote database. After a
+reset, start the services again with `npm run dev:services` and recreate the
 schema with `TYPEORM_SYNCHRONIZE=true` in `xconfess-backend/.env`.
 
 ## Minimum Demo Dataset

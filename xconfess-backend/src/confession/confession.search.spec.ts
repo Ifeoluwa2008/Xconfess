@@ -1,7 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { BadRequestException } from '@nestjs/common';
 import { ConfessionService } from './confession.service';
 import { AnonymousConfessionRepository } from './repository/confession.repository';
-import { SearchConfessionDto } from './dto/search-confession.dto';
+import { SearchConfessionDto, SortBy } from './dto/search-confession.dto';
 import { ConfessionViewCacheService } from './confession-view-cache.service';
 import { AiModerationService } from '../moderation/ai-moderation.service';
 import { ModerationRepositoryService } from '../moderation/moderation-repository.service';
@@ -476,6 +477,191 @@ describe('ConfessionService - Search Functionality', () => {
         expect.any(Number),
         { searchType: 'fulltext' },
       );
+    });
+  });
+
+  describe('Search Cost Budgeting', () => {
+    beforeEach(() => {
+      (configService.get as jest.Mock).mockImplementation(
+        (key: string, defaultVal?: unknown) => {
+          if (key === 'app.searchMaxCostPerRequest') return 100;
+          if (key === 'app.searchSlowQueryThresholdMs') return 500;
+          if (key === 'app.searchSampleRate') return 0.1;
+          if (key === 'app.confessionAesKey') return AES_KEY;
+          return defaultVal;
+        },
+      );
+    });
+
+    it('should allow simple search within cost budget', async () => {
+      jest
+        .spyOn(repository, 'hybridSearch')
+        .mockResolvedValue({ confessions: [], total: 0 } as any);
+
+      const searchDto: SearchConfessionDto = {
+        q: 'motivation',
+        page: 1,
+        limit: 10,
+      };
+
+      await expect(service.search(searchDto)).resolves.not.toThrow();
+      expect(repository.hybridSearch).toHaveBeenCalled();
+    });
+
+    it('should reject search exceeding cost budget', async () => {
+      (configService.get as jest.Mock).mockImplementation(
+        (key: string, defaultVal?: unknown) => {
+          if (key === 'app.searchMaxCostPerRequest') return 10; // Low budget
+          if (key === 'app.searchSlowQueryThresholdMs') return 500;
+          if (key === 'app.searchSampleRate') return 0.1;
+          if (key === 'app.confessionAesKey') return AES_KEY;
+          return defaultVal;
+        },
+      );
+
+      const searchDto: SearchConfessionDto = {
+        q: 'test',
+        page: 50, // Deep pagination = high cost
+        limit: 10,
+        tags: ['a', 'b', 'c', 'd', 'e'], // Multiple tags = more cost
+      };
+
+      await expect(service.search(searchDto)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(repository.hybridSearch).not.toHaveBeenCalled();
+    });
+
+    it('should include helpful error message on cost exceeded', async () => {
+      (configService.get as jest.Mock).mockImplementation(
+        (key: string, defaultVal?: unknown) => {
+          if (key === 'app.searchMaxCostPerRequest') return 10; // Low budget
+          if (key === 'app.searchSlowQueryThresholdMs') return 500;
+          if (key === 'app.searchSampleRate') return 0.1;
+          if (key === 'app.confessionAesKey') return AES_KEY;
+          return defaultVal;
+        },
+      );
+
+      const searchDto: SearchConfessionDto = {
+        q: 'test',
+        page: 100,
+        limit: 10,
+      };
+
+      try {
+        await service.search(searchDto);
+        fail('Should have thrown BadRequestException');
+      } catch (error: any) {
+        expect(error.message).toContain('too complex');
+        expect(error.message).toContain('cost:');
+        expect(error.message).toContain('max:');
+        expect(error.message).toContain('Simplify');
+      }
+    });
+
+    it('should disable cost enforcement when maxCostPerRequest is 0', async () => {
+      (configService.get as jest.Mock).mockImplementation(
+        (key: string, defaultVal?: unknown) => {
+          if (key === 'app.searchMaxCostPerRequest') return 0; // Disabled
+          if (key === 'app.searchSlowQueryThresholdMs') return 500;
+          if (key === 'app.searchSampleRate') return 0.1;
+          if (key === 'app.confessionAesKey') return AES_KEY;
+          return defaultVal;
+        },
+      );
+
+      jest
+        .spyOn(repository, 'hybridSearch')
+        .mockResolvedValue({ confessions: [], total: 0 } as any);
+
+      const searchDto: SearchConfessionDto = {
+        q: 'test',
+        page: 1000, // Extremely deep pagination
+        limit: 10,
+        tags: Array(10).fill('tag'),
+      };
+
+      // Should not throw and should call repository
+      await expect(service.search(searchDto)).resolves.not.toThrow();
+      expect(repository.hybridSearch).toHaveBeenCalled();
+    });
+
+    it('should validate cost for fullTextSearch as well', async () => {
+      (configService.get as jest.Mock).mockImplementation(
+        (key: string, defaultVal?: unknown) => {
+          if (key === 'app.searchMaxCostPerRequest') return 10; // Low budget
+          if (key === 'app.searchSlowQueryThresholdMs') return 500;
+          if (key === 'app.searchSampleRate') return 0.1;
+          if (key === 'app.confessionAesKey') return AES_KEY;
+          return defaultVal;
+        },
+      );
+
+      const searchDto: SearchConfessionDto = {
+        q: 'test',
+        page: 50, // High cost
+        limit: 10,
+      };
+
+      await expect(service.fullTextSearch(searchDto)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(repository.fullTextSearch).not.toHaveBeenCalled();
+    });
+
+    it('should compute cost correctly with multiple filters', async () => {
+      jest
+        .spyOn(repository, 'hybridSearch')
+        .mockResolvedValue({ confessions: [], total: 0 } as any);
+
+      (configService.get as jest.Mock).mockImplementation(
+        (key: string, defaultVal?: unknown) => {
+          if (key === 'app.searchMaxCostPerRequest') return 50; // Allow moderate cost
+          if (key === 'app.searchSlowQueryThresholdMs') return 500;
+          if (key === 'app.searchSampleRate') return 0.1;
+          if (key === 'app.confessionAesKey') return AES_KEY;
+          return defaultVal;
+        },
+      );
+
+      const searchDto: SearchConfessionDto = {
+        q: 'career',
+        page: 3, // cost: 5 + 4 = 9
+        limit: 10,
+        gender: 'male', // +2
+        tags: ['motivation', 'work'], // +6
+        sortBy: SortBy.REACTIONS, // +1
+        // total: 9 + 2 + 6 + 1 = 18
+      };
+
+      // Should succeed with this budget
+      await expect(service.search(searchDto)).resolves.not.toThrow();
+      expect(repository.hybridSearch).toHaveBeenCalled();
+    });
+
+    it('should validate cost before hitting database', async () => {
+      (configService.get as jest.Mock).mockImplementation(
+        (key: string, defaultVal?: unknown) => {
+          if (key === 'app.searchMaxCostPerRequest') return 5; // Very low budget
+          if (key === 'app.searchSlowQueryThresholdMs') return 500;
+          if (key === 'app.searchSampleRate') return 0.1;
+          if (key === 'app.confessionAesKey') return AES_KEY;
+          return defaultVal;
+        },
+      );
+
+      const searchDto: SearchConfessionDto = {
+        q: 'test',
+        page: 2, // Cost: 5 + 2 = 7, exceeds limit of 5
+        limit: 10,
+      };
+
+      // Should reject before calling repository
+      await expect(service.search(searchDto)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(repository.hybridSearch).not.toHaveBeenCalled();
     });
   });
 });

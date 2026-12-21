@@ -5,6 +5,8 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { Notification } from './entities/notification.entity';
 import { NotificationPreference } from './entities/notification-preference.entity';
+import { NotificationDigestRecord } from './digest/entities/notification-digest-record.entity';
+import { NotificationDigestService } from './digest/notification-digest.service';
 import { NotificationService } from './services/notification.service';
 import { EmailNotificationService } from './services/email-notification.service';
 import { NotificationController } from './notifications.controller';
@@ -16,6 +18,7 @@ import {
 import { NotificationGateway } from './gateways/notification.gateway';
 import { DlqAdminController } from './dlq-admin.controller';
 import { WebSocketLogger } from '../websocket/websocket.logger';
+import { WsJwtGuard } from '../auth/guards/ws-jwt.guard';
 import { OutboxDispatcherService } from './services/outbox-dispatcher.service';
 import { RecipientResolver } from './services/recipient-resolver.service';
 import { JobManagementService } from './services/job-management.service';
@@ -32,6 +35,7 @@ const jobsEnabled = process.env.ENABLE_BACKGROUND_JOBS === 'true';
     TypeOrmModule.forFeature([
       Notification,
       NotificationPreference,
+      NotificationDigestRecord,
       OutboxEvent,
       User,
     ]),
@@ -71,13 +75,21 @@ const jobsEnabled = process.env.ENABLE_BACKGROUND_JOBS === 'true';
   providers: [
     NotificationService,
     EmailNotificationService,
+    NotificationDigestService,
     ...(jobsEnabled ? [NotificationProcessor] : []),
     NotificationGateway,
+    WsJwtGuard,
     WebSocketLogger,
     OutboxDispatcherService,
     RecipientResolver,
     JobManagementService,
   ],
-  exports: [NotificationService, RecipientResolver, JobManagementService],
+  exports: [
+    NotificationService,
+    NotificationGateway,
+    NotificationDigestService,
+    RecipientResolver,
+    JobManagementService,
+  ],
 })
 export class NotificationsModule {}

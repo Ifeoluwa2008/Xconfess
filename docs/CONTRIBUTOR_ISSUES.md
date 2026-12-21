@@ -160,18 +160,18 @@ Generate a migration from the entity diff, then review it before committing.
 
 ```bash
 # Generate a migration from the current entity state
-npm run migration:generate -- backend/src/migrations/AddFeatureFlags
+npx typeorm-ts-node-commonjs -d xconfess-backend/data-source.ts migration:generate xconfess-backend/src/migrations/AddFeatureFlags
 
 # Apply pending migrations locally
-npm run migration:run
+npm run backend:migration:run
 
 # Inspect what is pending without applying
-npm run migration:show
+npm run backend:migration:show
 ```
 
-- Success: `migration:run` applies cleanly and `migration:show` reports no pending migrations.
+- Success: `backend:migration:run` applies cleanly and `backend:migration:show` reports no pending migrations.
 - Validation: the generated `up()` is additive and the `down()` fully reverses it.
-- Failure/retry: if `migration:run` fails, fix the migration and re-run; if a migration was partially applied, revert with `npm run migration:revert` before retrying.
+- Failure/retry: if `backend:migration:run` fails, fix the migration and re-run; if a migration was partially applied, revert the most recent migration before retrying.
 
 #### Stage 3 — Test the feature
 
@@ -192,14 +192,14 @@ Every migration must be reversible. Verify the rollback path before deploying.
 
 ```bash
 # Revert the most recent migration
-npm run migration:revert
+npx typeorm-ts-node-commonjs -d xconfess-backend/data-source.ts migration:revert
 
 # Confirm the schema is back to the expected state
-npm run migration:show
+npm run backend:migration:show
 ```
 
-- Success: `migration:revert` runs the `down()` cleanly and `migration:show` reflects the reverted state.
-- Validation: re-running `migration:run` after a revert restores the schema (round-trip check).
+- Success: the revert runs the `down()` cleanly and `backend:migration:show` reflects the reverted state.
+- Validation: re-running `backend:migration:run` after a revert restores the schema (round-trip check).
 - Failure/retry: if `down()` fails, stop and fix it before deploying — an irreversible migration must not ship.
 
 #### Stage 5 — Deploy
@@ -213,7 +213,7 @@ curl -fsS https://<backend-host>/api/health/ready
 ```
 
 - Success: `/api/health/ready` returns healthy after the backend restart.
-- Validation: confirm `migration:show` on the target reports no pending migrations.
+- Validation: confirm `backend:migration:show` on the target reports no pending migrations.
 - Failure/retry: if readiness fails, follow the rollback runbook (issue #9) — revert the migration and redeploy the previous backend build before touching the frontend.
 
 #### Documentation checks

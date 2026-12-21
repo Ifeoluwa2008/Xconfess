@@ -73,273 +73,179 @@ Authorization: Bearer <access_token>
 
 These return the current authenticated user profile. Use whichever route best fits your integration.
 
-## Login anomaly detection and step-up challenges
+## Local webhook delivery test receiver
 
-Login attempts are scored for risk. High-risk attempts require a second factor
-(step-up challenge) or are blocked, depending on the configured policy. Every
-anomaly and step-up event is correlated by a `requestId` so operators can trace
-a single attempt end to end.
+Contributors can validate webhook signatures, retry behavior, and payload
+redaction locally without exposing a public endpoint or using real user data.
 
-### Anomaly signals
+### Running the receiver
 
-| Signal              | Description |
-|---------------------|-------------|
-| `credential_stuffing` | Many distinct accounts attempted from the same source in a short window. |
-| `impossible_travel`   | Two successful logins from geographically distant locations within an implausible time window. |
-| `velocity`            | Login attempt rate for an account or source exceeds the configured threshold. |
-| `device_novelty`      | Login from a device fingerprint not previously seen for the account. |
-| `ip_novelty`          | Login from an IP address/ASN not previously seen for the account. |
-
-### Risk scoring
-
-Each signal contributes a weighted score; the sum is clamped to `0–100`.
-
-| Signal              | Weight |
-|---------------------|--------|
-| `credential_stuffing` | 40 |
-| `impossible_travel`   | 35 |
-| `velocity`            | 20 |
-| `device_novelty`      | 15 |
-| `ip_novelty`          | 10 |
-
-Policy thresholds:
-
-- `score < 40` — allow, no challenge.
-- `40 ≤ score < 70` — require a step-up challenge (second factor).
-- `score ≥ 70` — block the attempt.
-
-### Step-up challenge flow
-
-When a login is challenged, the login response does not return an access token.
-Instead it returns a challenge that must be completed before a token is issued.
-
-`POST /api/auth/login` (challenged) response:
-
-```json
-{
-  "status": "step_up_required",
-  "requestId": "req_5b1e9c",
-  "challengeId": "chal_2f7a",
-  "riskScore": 55,
-  "signals": ["device_novelty", "ip_novelty"],
-  "expiresAt": "2026-04-25T10:05:00.000Z"
-}
+```bash
+npm run webhook:receiver
 ```
 
-Complete the challenge:
+The receiver is a **test-only** tool:
 
-`POST /api/auth/login/step-up`
+- It binds only to `127.0.0.1` (localhost) and is never reachable from other
+  hosts.
+- It refuses to start when `NODE_ENV=production` (or when production mode is
+  otherwise detected), exiting with a non-zero status.
+- It uses synthetic event fixtures only; no production credentials, data, or
+  network access are required.
 
-```json
-{
-  "challengeId": "chal_2f7a",
-  "code": "123456"
-}
+### Signature and replay validation
+
+Incoming deliveries are validated before being accepted:
+
+- The `X-Webhook-Timestamp` header must be present and within the allowed
+  clock-skew window; stale or future timestamps are rejected.
+- The `X-Webhook-Signature` header must match the HMAC computed over the
+  timestamp and raw request body using the local test secret.
+- Each delivery carries a unique `X-Webhook-Id`; replayed IDs are rejected to
+  prevent duplicate processing.
+
+Rejected deliveries return `401 Unauthorized` (invalid signature or timestamp)
+or `409 Conflict` (replayed delivery) and are logged with secrets redacted.
+
+### Synthetic fixtures
+
+Synthetic event fixtures live alongside the receiver under `scripts/` and are
+loaded by the local test workflow. They contain only fake identifiers and
+placeholder values and must never be replaced with production data.
+
+## Service-to-service authentication (internal jobs)
+
+Internal job callbacks and administrative automation authenticate with a
+narrowly scoped **service credential** that is distinct from browser cookies
+and user JWTs. Service credentials are only accepted on internal job and
+administrative automation routes; they are rejected on all public user routes.
+
+### Credential contract
+
+- A service credential is presented via the `X-Service-Credential` header (or
+  `Authorization: Service <credential>`). It is never accepted from cookies.
+- Each credential carries an explicit set of **scopes** (for example
+  `jobs:callback`, `admin:automation`). The server verifies the required scope
+  for each operation; a credential lacking the operation's scope is rejected
+  with `403 Forbidden`.
+- Credentials are **rotatable**: a credential has a stable identifier plus a
+  secret, and rotation issues a new secret while the previous secret remains
+  valid only for a bounded overlap window. Clients should rotate proactively
+  and never reuse a retired secret.
+- Credentials include **replay protection**: each request must carry a unique
+  `X-Service-Nonce` and a `X-Service-Timestamp` within the allowed clock-skew
+  window. Replayed or stale requests are rejected with `401 Unauthorized`.
+- Credential values are never echoed in responses and are redacted from logs
+  under every failure path (invalid, expired, wrong scope, or replayed).
+
+### Example request
+
+```http
+POST /api/internal/jobs/callback
+X-Service-Credential: <service-credential>
+X-Service-Nonce: 8f2c1a9e-4b7d-4c1e-9a2f-1d3e5b7c9a01
+X-Service-Timestamp: 2026-04-25T10:00:00.000Z
+Content-Type: application/json
 ```
 
-On success the normal login response (with `access_token`) is returned. On
-failure the challenge can be retried until `expiresAt`, after which a new login
-attempt is required.
+### Integration guidance
 
-Blocked attempts return `403 Forbidden`:
+- Never send a service credential to public user routes; the server rejects it
+  there and the rejection is logged with the credential redacted.
+- Treat `401`/`403` on a service route as an authentication/authorization
+  boundary, not a transient error, and do not retry with a different
+  credential's scopes.
+- Generate a fresh nonce per request; retrying a failed request requires a new
+  nonce and timestamp.
 
-```json
-{
-  "status": "blocked",
-  "requestId": "req_5b1e9c",
-  "riskScore": 80,
-  "signals": ["credential_stuffing", "velocity"]
-}
-```
+## Feature-flag lifecycle
 
-### Correlation by request ID
+Optional server-side capabilities are gated by a validated feature-flag registry
+rather than ad-hoc environment checks. Each flag has typed metadata, a default
+state, and explicit rollout, kill-switch, and retirement semantics.
 
-Every login attempt is assigned a `requestId`. The same `requestId` is echoed on
-the login response, the step-up challenge, and any anomaly/step-up event emitted
-to operators, so a single attempt can be reconstructed across systems. Clients
-should log the `requestId` from responses for support and debugging.
+### Contract
 
-### Privacy limits
+- Flags are identified by bounded, stable identifiers (for example
+  `confession_anchoring`). Unknown flag identifiers fail validation and are
+  rejected rather than silently treated as disabled.
+- Security-sensitive flags (for example authentication or authorization
+  controls) are server-controlled only. Client-supplied headers, query
+  parameters, or request bodies can never override them.
+- Evaluation helpers resolve a flag's effective state from its metadata and
+  default behavior, honoring kill-switch and retirement states before rollout
+  percentages.
+- Logs reference flags by bounded identifier only; they never include raw
+  client input or unbounded values.
 
-Anomaly detection follows data minimization:
+### Integration guidance
 
-- Only derived signals and scores are stored; raw credentials are never retained.
-- IP addresses and device fingerprints are stored as salted hashes, not raw values.
-- Signal history is retained for a bounded window (default 30 days) and then purged.
-- Operators see signal names and scores, not raw sensitive identifiers.
+Clients should not attempt to toggle or infer server-side flags. Treat a
+disabled or retired capability as unavailable and surface a neutral message;
+do not retry with client-supplied overrides.
 
-## Account deletion orchestration
+## Contract capability compatibility
 
-Account deletion is a stateful, idempotent job. Deletion spans posts, messages,
-exports, notifications, analytics, and chain references, each with different
-retention requirements, so the API exposes an explicit lifecycle rather than a
-single destructive call.
+Optional Stellar features depend on capabilities that may not be present in the
+deployed contract. Clients can query a safe, read-only compatibility endpoint
+before attempting any feature-specific transaction.
 
-### Lifecycle states
-
-| `state`         | Meaning | Terminal |
-|-----------------|---------|----------|
-| `requested`     | Deletion was requested but not yet confirmed by the user. | no |
-| `confirmed`     | The user confirmed intent; the grace period has started. | no |
-| `grace_period`  | Waiting out the configurable grace window; deletion can still be cancelled. | no |
-| `processing`    | The job is actively deleting and anonymizing records. | no |
-| `completed`     | All deletable records are gone and retained records are de-identified. | yes |
-| `failed`        | The job hit a terminal error; inspect `failureReason` and retry. | yes |
-| `cancelled`     | The user cancelled during the grace period; nothing was deleted. | yes |
-
-Transitions are one-directional: `requested → confirmed → grace_period →
-processing → completed | failed`, with `cancelled` reachable only from
-`confirmed` or `grace_period`.
-
-### Endpoints
-
-- `POST /api/account/deletion` — request deletion (enters `requested`)
-- `POST /api/account/deletion/confirm` — confirm intent (enters `confirmed`/`grace_period`)
-- `POST /api/account/deletion/cancel` — cancel during the grace period
-- `GET /api/account/deletion` — fetch current job status
-
-All endpoints require the `Authorization: Bearer <access_token>` header and
-operate on the authenticated user only.
-
-### Request deletion
-
-`POST /api/account/deletion`
-
-```json
-{
-  "reason": "Leaving the platform"
-}
-```
+`GET /api/stellar/capabilities`
 
 Response:
 
 ```json
 {
-  "state": "requested",
-  "jobId": "del_9f2c1a",
-  "gracePeriodSeconds": 604800,
-  "requestedAt": "2026-04-25T10:00:00.000Z",
-  "scheduledFor": null
+  "network": "testnet",
+  "contractId": "C...",
+  "capabilities": {
+    "confessionAnchoring": { "supported": true },
+    "tipSplitting": { "supported": false, "reason": "Contract does not expose tip splitting" }
+  }
 }
 ```
 
-### Confirm deletion
+### Contract
 
-`POST /api/account/deletion/confirm`
+- The endpoint is read-only and never submits a transaction.
+- Each capability reports `supported: true|false`; unsupported capabilities
+  include a safe, nontechnical `reason` suitable for display to end users.
+- `network` identifies the network the backend is configured for. Clients must
+  compare it against their own expected network and surface a distinct
+  "network mismatch" state rather than treating it as an unsupported capability.
+- When a capability is unsupported, clients must disable the corresponding
+  action and explain why; they must never attempt the transaction.
+- Feature-independent flows (browsing, authentication, profile management)
+  remain fully usable regardless of capability support.
 
-```json
-{
-  "confirmationToken": "del_9f2c1a"
-}
-```
+## Error-code mapping
 
-Confirmation is required before any data is touched. On success the job enters
-`grace_period` and `scheduledFor` is set to the end of the grace window.
+Contract, backend, and frontend errors are mapped through a single checked-in
+error registry so that a contract error never surfaces as an unsafe or
+misleading message to users.
 
-### Cancel deletion
+### Contract
 
-`POST /api/account/deletion/cancel`
+## Public anchor receipt checksums
 
-Cancellation is only accepted while the job is in `confirmed` or
-`grace_period`. Once `processing` begins, cancellation returns `409 Conflict`.
+Public anchor receipts are tamper-evident. The backend computes a canonical
+checksum when a receipt is generated and re-verifies it whenever the receipt is
+retrieved or downloaded. If the stored receipt data no longer matches the
+checksum, the request is rejected rather than returning a corrupted artifact.
 
-### Status
+### Checksum contract
 
-`GET /api/account/deletion`
+- The checksum is a deterministic digest over the canonical receipt payload.
+- Equivalent receipt data always produces the same digest, regardless of key
+  ordering or formatting.
+- Secret material and user-identifying fields (for example tokens, emails, and
+  account identifiers) are excluded from the checksum input.
+- Altered receipt data fails verification and is rejected with a stable error
+  code; clients should not retry a failed verification with modified data.
 
-```json
-{
-  "state": "grace_period",
-  "jobId": "del_9f2c1a",
-  "gracePeriodSeconds": 604800,
-  "requestedAt": "2026-04-25T10:00:00.000Z",
-  "scheduledFor": "2026-05-02T10:00:00.000Z",
-  "retainedRecords": [
-    { "category": "financial", "reason": "legal_retention", "anonymized": true }
-  ]
-}
-```
+### Integration guidance
 
-### Idempotency and observability
-
-Deletion requests are idempotent: repeating `POST /api/account/deletion` while a
-job is active returns the existing job rather than creating a new one. Every
-state transition is recorded with a timestamp so the user-facing status and
-operator audit trail stay consistent.
-
-## Rollback evidence archive
-
-Application and schema rollback drills produce an evidence record at the owning
-release boundary. The archive stores sanitized drill inputs, decision points,
-duration, and outcomes so a drill can be reviewed and audited after the fact.
-
-### What is archived
-
-Each evidence record captures:
-
-- `drillId` — stable identifier for the drill run.
-- `kind` — `application` or `schema`.
-- `inputs` — sanitized drill inputs (secrets, tokens, and raw payloads are redacted before storage).
-- `decisionPoints` — ordered list of `{ at, decision, rationale }` entries recorded during the drill.
-- `durationMs` — wall-clock duration of the drill.
-- `outcome` — `succeeded`, `failed`, or `aborted`.
-- `createdAt` / `expiresAt` — retention window boundaries.
-
-Raw secrets, credentials, and unsanitized request/response bodies are never
-stored. Inputs are sanitized at write time; if sanitization fails the record is
-rejected rather than persisted.
-
-### Endpoints
-
-- `POST /api/release/rollback-evidence` — archive a drill evidence record
-- `GET /api/release/rollback-evidence` — list archived records (paginated)
-- `GET /api/release/rollback-evidence/:drillId` — fetch a single record
-
-All endpoints require `Authorization: Bearer <access_token>` with an operator
-role. Requests without a valid token return `401 Unauthorized`; authenticated
-users without the operator role receive `403 Forbidden`.
-
-### Archive a record
-
-`POST /api/release/rollback-evidence`
-
-```json
-{
-  "drillId": "drill_2026_04_25_app",
-  "kind": "application",
-  "inputs": { "targetVersion": "v1.8.0", "previousVersion": "v1.7.3" },
-  "decisionPoints": [
-    { "at": "2026-04-25T10:01:00.000Z", "decision": "proceed", "rationale": "health checks green" }
-  ],
-  "durationMs": 42000,
-  "outcome": "succeeded"
-}
-```
-
-Response `201 Created`:
-
-```json
-{
-  "drillId": "drill_2026_04_25_app",
-  "kind": "application",
-  "outcome": "succeeded",
-  "durationMs": 42000,
-  "createdAt": "2026-04-25T10:02:00.000Z",
-  "expiresAt": "2026-07-24T10:02:00.000Z"
-}
-```
-
-### Validation and failure semantics
-
-- Missing or malformed fields return `400 Bad Request` with a `details` array.
-- `kind` must be `application` or `schema`; `outcome` must be `succeeded`, `failed`, or `aborted`.
-- `durationMs` must be a non-negative integer.
-- If sanitization detects unsanitized secrets the request is rejected with `422 Unprocessable Entity`.
-- Archiving is idempotent per `drillId`: re-posting the same `drillId` returns the existing record with `200 OK` instead of creating a duplicate.
-- Transient storage failures return `503 Service Unavailable`; clients may retry with the same `drillId` safely.
-
-### Retention and access controls
-
-- Evidence records are retained for a bounded window (default 90 days) and then purged.
-- Only operator-role tokens can read or write evidence; records are never exposed on public endpoints.
-- Listing responses omit sanitized input bodies by default; fetch a single record to inspect inputs.
+Treat the checksum as an integrity signal, not an authorization mechanism.
+Clients may store the checksum alongside the downloaded receipt to detect local
+corruption, but must still rely on the API's authorization boundaries for
+access control.

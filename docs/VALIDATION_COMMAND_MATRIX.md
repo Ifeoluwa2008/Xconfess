@@ -12,13 +12,13 @@ Copy-paste each command directly into your terminal from the repository root.
 | Change Area | Lint / Format | Tests | Build | Full CI shortcut |
 |---|---|---|---|---|
 | [Docs](#docs) | _(none required)_ | _(none required)_ | _(none required)_ | _(none required)_ |
-| [Frontend — Component](#frontend--component) | `npm run frontend:lint` | `npm run frontend:test` | `npm run frontend:build` | `npm run ci:frontend` |
-| [Frontend — Route / Page](#frontend--route--page) | `npm run frontend:lint` | `npm run frontend:test` | `npm run frontend:build` | `npm run ci:frontend` |
-| [Frontend — Accessibility (WCAG 2.2 AA)](#frontend--accessibility-wcag-22-aa) | `npm run frontend:lint` | `npm run frontend:test` | `npm run frontend:build` | `npm run ci:frontend` |
-| [Backend — Service / Controller](#backend--service--controller) | `npm run backend:lint` | `npm run backend:test` | `npm run backend:build` | `npm run ci:backend` |
+| [Frontend — Component](#frontend-component) | `npm run frontend:lint` | `npm run frontend:test` | `npm run frontend:build` | `npm run ci:frontend` |
+| [Frontend — Route / Page](#frontend-route-page) | `npm run frontend:lint` | `npm run frontend:test` | `npm run frontend:build` | `npm run ci:frontend` |
+| [Frontend — Accessibility (WCAG 2.2 AA)](#frontend-accessibility-wcag-22-aa) | `npm run frontend:lint` | `npm run frontend:test` | `npm run frontend:build` | `npm run ci:frontend` |
+| [Backend — Service / Controller](#backend-service-controller) | `npm run backend:lint` | `npm run backend:test` | `npm run backend:build` | `npm run ci:backend` |
 | [Database Migration](#database-migration) | `npm run backend:lint` | `npm run backend:test` | `npm run backend:migration:run` | `npm run ci:backend` |
-| [Stellar / Soroban Contract](#stellar--soroban-contract) | `npm run contract:lint` | `npm run contract:test` | `npm run contract:build` | `npm run ci:contract` |
-| [Ops / Scripts](#ops--scripts) | _(none required)_ | _(manual smoke)_ | _(none required)_ | `npm run deploy:preflight` |
+| [Stellar / Soroban Contract](#stellar-soroban-contract) | `npm run contract:lint` | `npm run contract:test` | `npm run contract:build` | `npm run ci:contract` |
+| [Ops / Scripts](#ops-scripts) | _(none required)_ | _(manual smoke)_ | _(none required)_ | `npm run deploy:preflight` |
 
 ---
 
