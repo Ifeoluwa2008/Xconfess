@@ -329,6 +329,26 @@ describe('NotificationService', () => {
     });
   });
 
+  describe('updateUserPreference constraint failures', () => {
+    it('surfaces database check-constraint violations without converting them to success', async () => {
+      preferenceRepoMock.findOne.mockResolvedValue({
+        userId: 'user-1',
+        timezone: 'UTC',
+      });
+      preferenceRepoMock.save.mockRejectedValue({
+        code: '23514',
+        constraint: 'CHK_notification_preferences_timezone_valid',
+      });
+
+      await expect(
+        service.updateUserPreference('user-1', { timezone: 'Not/A_Timezone' }),
+      ).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'CHK_notification_preferences_timezone_valid',
+      });
+    });
+  });
+
   describe('shouldDeliverEmail', () => {
     const preference = {
       userId: '1',

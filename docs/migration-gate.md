@@ -94,6 +94,20 @@ the migration ledger is compared to the committed migration classes. Any
 intentional schema change should be represented by a committed migration and
 the corresponding current entity metadata.
 
+The gate emits an encrypted-field inventory from
+`docs/data-classification-registry.json`, including field names and whether
+key-version metadata is in a database column or managed externally. The same
+authorized, read-only database check inventories persisted envelope-encrypted
+confessions by `anonymous_confessions.key_version` and verifies that every
+required version has a valid configured `ENCRYPTION_MASTER_KEY_vN`, including
+the current writing key. Diagnostics include field names and counts only; they
+never print key values, persisted versions, or row contents. Externally managed
+key-version formats remain identified in the inventory but are not compared to
+the confession master-key configuration.
+Run this preflight before applying a schema migration when changing encryption
+keys. The gate's dry-run mode reports compatibility failures but exits
+successfully for review; it does not authorize or mutate the database.
+
 ## Running the gate
 
 ```bash

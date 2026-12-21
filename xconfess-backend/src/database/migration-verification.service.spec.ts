@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import { Logger } from '@nestjs/common';
 import {
+  getConfiguredEncryptionKeyVersions,
   MigrationVerificationService,
   REQUIRED_CONFESSION_COLUMNS,
   REQUIRED_CONFESSION_INDEXES,
@@ -24,6 +25,16 @@ describe('MigrationVerificationService', () => {
     }).compile();
 
     service = module.get(MigrationVerificationService);
+  });
+
+  it('only considers sequential, valid configured master-key versions readable', () => {
+    const versions = getConfiguredEncryptionKeyVersions({
+      ENCRYPTION_MASTER_KEY_v1: '1'.repeat(64),
+      ENCRYPTION_MASTER_KEY_v2: 'invalid',
+      ENCRYPTION_MASTER_KEY_v3: '3'.repeat(64),
+    } as NodeJS.ProcessEnv);
+
+    expect(versions).toEqual(new Set(['v1']));
   });
 
   // ── checkConfessionSchema ───────────────────────────────────────────────────
@@ -313,11 +324,30 @@ describe('MigrationVerificationService', () => {
   });
 
   describe('checkMigrationDrift', () => {
+    const originalKeyV1 = process.env.ENCRYPTION_MASTER_KEY_v1;
+    const originalCurrentVersion = process.env.ENCRYPTION_CURRENT_KEY_VERSION;
+
+    beforeEach(() => {
+      process.env.ENCRYPTION_MASTER_KEY_v1 = '1'.repeat(64);
+      process.env.ENCRYPTION_CURRENT_KEY_VERSION = 'v1';
+    });
+
+    afterEach(() => {
+      if (originalKeyV1 === undefined) delete process.env.ENCRYPTION_MASTER_KEY_v1;
+      else process.env.ENCRYPTION_MASTER_KEY_v1 = originalKeyV1;
+      if (originalCurrentVersion === undefined) {
+        delete process.env.ENCRYPTION_CURRENT_KEY_VERSION;
+      } else {
+        process.env.ENCRYPTION_CURRENT_KEY_VERSION = originalCurrentVersion;
+      }
+    });
+
     function createDriftService(options: {
       applied?: string[];
       registered?: string[];
       schemaChanges?: string[];
       queryFailure?: Error;
+      persistedKeyVersions?: Array<string | null>;
     } = {}) {
       const queryRunner = {
         connect: jest.fn().mockResolvedValue(undefined),
@@ -326,6 +356,13 @@ describe('MigrationVerificationService', () => {
           if (sql === 'SET TRANSACTION READ ONLY') {
             if (options.queryFailure) return Promise.reject(options.queryFailure);
             return Promise.resolve([]);
+          }
+          if (sql.includes('SELECT DISTINCT "key_version"')) {
+            return Promise.resolve(
+              (options.persistedKeyVersions || []).map((keyVersion) => ({
+                keyVersion,
+              })),
+            );
           }
           return Promise.resolve(
             (options.applied || ['MigrationOne']).map((name) => ({ name })),
@@ -365,6 +402,13 @@ describe('MigrationVerificationService', () => {
         pendingMigrations: [],
         unknownAppliedMigrations: [],
         schemaChanges: [],
+        encryptionKeyCompatibility: {
+          ok: true,
+          field: 'anonymous_confessions.key_version',
+          unavailableVersionCount: 0,
+          configuredKeyCount: 1,
+          currentKeyConfigured: true,
+        },
       });
       expect(queryRunner.query).toHaveBeenCalledWith('SET TRANSACTION READ ONLY');
       expect(queryRunner.commitTransaction).toHaveBeenCalled();
@@ -399,6 +443,24 @@ describe('MigrationVerificationService', () => {
       expect(result.queryError).toContain('detailed errors are suppressed');
       expect(result.queryError).not.toContain('private-value');
       expect(queryRunner.rollbackTransaction).toHaveBeenCalled();
+    });
+
+    it('fails compatibility without exposing persisted key-version values', async () => {
+      const { service } = createDriftService({
+        persistedKeyVersions: ['v1', 'secret-version-label'],
+      });
+
+      const result = await service.checkMigrationDrift();
+
+      expect(result.ok).toBe(false);
+      expect(result.encryptionKeyCompatibility).toEqual({
+        ok: false,
+        field: 'anonymous_confessions.key_version',
+        unavailableVersionCount: 1,
+        configuredKeyCount: 1,
+        currentKeyConfigured: true,
+      });
+      expect(JSON.stringify(result)).not.toContain('secret-version-label');
     });
   });
 

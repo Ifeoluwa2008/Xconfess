@@ -6,10 +6,19 @@ import {
   UpdateDateColumn,
   OneToOne,
   JoinColumn,
+  Check,
 } from 'typeorm';
 import { User } from '../../user/entities/user.entity';
 
 @Entity('notification_preferences')
+@Check(
+  'CHK_notification_preferences_timezone_valid',
+  '"timezone" IS NULL OR "is_valid_notification_timezone"("timezone")',
+)
+@Check(
+  'CHK_notification_preferences_topic_preferences_valid',
+  '"is_valid_notification_topic_preferences"("topic_preferences")',
+)
 export class NotificationPreference {
   @PrimaryGeneratedColumn('uuid')
   id: string;

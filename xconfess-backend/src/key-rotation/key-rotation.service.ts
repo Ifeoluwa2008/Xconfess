@@ -82,8 +82,10 @@ export class KeyRotationService {
       },
     });
 
-    let offset = 0;
     let batchNumber = 0;
+    let cursorId = resumeAfterId;
+    let safeCursorId = resumeAfterId;
+    let checkpointBlocked = false;
 
     while (true) {
       batchNumber++;
@@ -92,14 +94,13 @@ export class KeyRotationService {
         .where("confession.wrappedDek IS NOT NULL AND confession.wrappedDek != ''")
         .andWhere("confession.migrationStatus = :migrationStatus", { migrationStatus: 'completed' });
 
-      if (resumeAfterId && batchNumber === 1) {
-        query.andWhere('confession.id > :resumeAfterId', { resumeAfterId });
+      if (cursorId) {
+        query.andWhere('confession.id > :cursorId', { cursorId });
       }
 
       const batch = await query
         .select(['confession.id', 'confession.encryptedContent', 'confession.wrappedDek', 'confession.keyVersion'])
         .take(batchSize)
-        .skip(offset)
         .orderBy('confession.id', 'ASC')
         .getMany();
 
@@ -107,13 +108,14 @@ export class KeyRotationService {
       result.total += batch.length;
 
       this.logger.log(
-        `Processing batch #${batchNumber} offset=${offset} size=${batch.length}`,
+        `Processing batch #${batchNumber} after=${cursorId || 'start'} size=${batch.length}`,
       );
 
       for (const confession of batch) {
         try {
           if (this.encryptionService.isCurrentVersion(confession.keyVersion || '')) {
             result.alreadyCurrent++;
+            if (!checkpointBlocked) safeCursorId = confession.id;
             continue;
           }
 
@@ -131,7 +133,9 @@ export class KeyRotationService {
           }
 
           result.rotated++;
+          if (!checkpointBlocked) safeCursorId = confession.id;
         } catch (err: any) {
+          checkpointBlocked = true;
           result.failed++;
           result.errors.push({
             confessionId: confession.id,
@@ -159,8 +163,8 @@ export class KeyRotationService {
         }
       }
 
-      offset += batchSize;
-      result.lastProcessedId = batch[batch.length - 1]?.id || result.lastProcessedId;
+      result.lastProcessedId = safeCursorId || null;
+      cursorId = batch[batch.length - 1]?.id || cursorId;
 
       if (!dryRun) {
         // Small yield between batches to avoid starving other DB operations
@@ -209,6 +213,7 @@ export class KeyRotationService {
       where: {
         wrappedDek: Not(IsNull()),
         migrationStatus: 'completed',
+        keyVersion: Not(this.encryptionService.getCurrentKeyVersion()),
       },
     });
   }

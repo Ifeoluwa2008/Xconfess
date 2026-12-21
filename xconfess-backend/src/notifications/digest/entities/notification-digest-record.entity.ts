@@ -4,6 +4,7 @@ import {
   Column,
   CreateDateColumn,
   Index,
+  Check,
 } from 'typeorm';
 
 export enum DigestStatus {
@@ -15,6 +16,10 @@ export enum DigestStatus {
 }
 
 @Entity('notification_digest_records')
+@Check(
+  'CHK_notification_digest_records_channel_valid',
+  '"channel" IN (\'email\', \'in_app\', \'push\')',
+)
 export class NotificationDigestRecord {
   @PrimaryGeneratedColumn('uuid')
   id: string;

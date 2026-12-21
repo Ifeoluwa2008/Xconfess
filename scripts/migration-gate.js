@@ -122,6 +122,7 @@ const warnings = [];
  * Each entry: { check, severity, file, message, blocking }.
  */
 const findings = [];
+const encryptedFieldInventory = [];
 
 function fail(msg, meta) {
   errors.push(msg);
@@ -153,6 +154,26 @@ function log(msg) {
 
 function logError(msg) {
   process.stderr.write(`${msg}\n`);
+}
+
+try {
+  const registryPath = path.join(ROOT, 'docs/data-classification-registry.json');
+  const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+  for (const [entityPath, metadata] of Object.entries(registry.entities || {})) {
+    const encryption = metadata && metadata.encryption;
+    if (!encryption || !Array.isArray(encryption.fields)) continue;
+    encryptedFieldInventory.push({
+      entity: entityPath,
+      fields: encryption.fields,
+      keyVersionField: encryption.keyVersionField || null,
+      keyVersionMode: encryption.keyVersionMode || 'external',
+    });
+  }
+} catch {
+  fail(
+    'Encrypted-field inventory could not be loaded from docs/data-classification-registry.json.',
+    { check: 'encrypted-field-inventory', file: 'docs/data-classification-registry.json' }
+  );
 }
 
 function isMigrationFile(name) {
@@ -515,6 +536,20 @@ if (!databaseDriftCheckAuthorized) {
         { check: 'schema-drift' }
       );
     }
+    if (
+      drift.encryptionKeyCompatibility &&
+      !drift.encryptionKeyCompatibility.ok
+    ) {
+      const compatibility = drift.encryptionKeyCompatibility;
+      fail(
+        `Encrypted-field key compatibility failed for ${compatibility.field}: ` +
+          `${compatibility.unavailableVersionCount} persisted key version(s) are unavailable and ` +
+          `${compatibility.configuredKeyCount} valid key(s) are configured; ` +
+          `current key configured=${compatibility.currentKeyConfigured}. ` +
+          'Restore every required master key before running migrations; key values and row contents are never reported.',
+        { check: 'encryption-key-compatibility', file: compatibility.field }
+      );
+    }
     if (!drift.ok && drift.queryError) {
       fail(drift.queryError, { check: 'schema-drift' });
     }
@@ -544,7 +579,12 @@ function emitSummary(extra) {
       checked: {
         migrations: migrationFiles.length,
         storageMigrations: storageMigrations.length,
+        encryptedFields: encryptedFieldInventory.reduce(
+          (total, entry) => total + entry.fields.length,
+          0
+        ),
       },
+      encryptedFieldInventory,
       storageMigrations,
       findings,
       errors: errors.length,

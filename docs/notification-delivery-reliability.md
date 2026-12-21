@@ -29,6 +29,18 @@ State meanings:
 - `dead-lettered`: attempts are exhausted and the DLQ admin endpoint can inspect
   or replay the job.
 
+## Preference integrity constraints
+
+The notification-preference migration validates existing records before adding
+database checks. Invalid timezone names, malformed topic-policy JSON, and
+unsupported digest channels are reported as field-level counts without
+including preference values. Correct any reported records and retry the
+migration. Database constraints then protect writes from concurrent
+application paths, in addition to DTO validation.
+
+The migration can be rolled back: its constraints and helper functions are
+removed, while preference and digest data remain unchanged.
+
 ## Disabled Background Jobs
 
 When `ENABLE_BACKGROUND_JOBS` is anything other than `"true"`, Redis-backed

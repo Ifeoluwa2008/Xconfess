@@ -71,6 +71,8 @@
     "readiness": "npm run production:readiness",
     "migration:gate": "node scripts/migration-gate.js",
     "migration:gate:dry-run": "node scripts/migration-gate.js --dry-run",
+    "key-rotation:rehearsal": "node scripts/key-rotation-rehearsal.js",
+    "key-rotation:rehearsal:dry-run": "node scripts/key-rotation-rehearsal.js --dry-run",
     "migration:rehearsal": "node scripts/migration-rehearsal.js",
     "migration:rehearsal:dry-run": "node scripts/migration-rehearsal.js --dry-run",
     "readiness:test": "node --test scripts/__tests__/production-readiness.test.js",
