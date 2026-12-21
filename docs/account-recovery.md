@@ -158,7 +158,7 @@ For every identity-bearing endpoint, the response for an existing identity and a
 ### Endpoint Notes
 
 
-- **Registration**: Submitting an already-registered identity returns the same success response as a new registration. The user is notified out-of-band (for example, by email) that the identity is already registered, so the caller cannot tell the difference.
+- **Registration**: Submitting an already-registered identity returns the same success response as a new registration. New accounts remain unable to sign in until the email verification token is consumed. See the [registration verification and retention policy](registration-verification-retention.md).
 - **Login**: A wrong password and an unknown identity return the same status, body, and timing. Failed attempts are counted against the caller's rate-limit budget regardless of whether the identity exists.
 - **Recovery**: Requesting recovery for an unknown identity returns the same response as for a known one. Recovery instructions are only sent when the identity exists, but the caller cannot observe that difference.
 - **Profile**: Profile lookups that are not authorized to view an identity return the same response whether or not the identity exists, so that profile endpoints cannot be used as an existence oracle.

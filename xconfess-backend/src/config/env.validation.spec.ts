@@ -56,6 +56,28 @@ describe('Environment Validation', () => {
     }
   });
 
+  it('defaults and bounds registration retention and verification settings', () => {
+    const config = {
+      ...baseConfig,
+      CONFESSION_ENCRYPTION_KEY: validKey,
+    };
+    const defaults = envValidationSchema.validate(config);
+    expect(defaults.error).toBeUndefined();
+    expect(defaults.value.REGISTRATION_RETENTION_DAYS).toBe(30);
+    expect(defaults.value.REGISTRATION_CLEANUP_BATCH_SIZE).toBe(100);
+    expect(defaults.value.REGISTRATION_VERIFICATION_TOKEN_TTL_HOURS).toBe(24);
+
+    for (const invalid of [
+      { REGISTRATION_RETENTION_DAYS: 0 },
+      { REGISTRATION_CLEANUP_BATCH_SIZE: 1001 },
+      { REGISTRATION_VERIFICATION_TOKEN_TTL_HOURS: 169 },
+    ]) {
+      expect(
+        envValidationSchema.validate({ ...config, ...invalid }).error,
+      ).toBeDefined();
+    }
+  });
+
   it('should validate traction exclusion IDs without sensitive personal values', () => {
     const config = {
       ...baseConfig,

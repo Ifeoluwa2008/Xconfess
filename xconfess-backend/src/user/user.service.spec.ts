@@ -13,6 +13,11 @@ import { CryptoUtil } from '../common/crypto.util';
 import { ConfigService } from '@nestjs/config';
 import { ErrorCode } from '../common/errors/error-codes';
 import { DataExportService } from '../data-export/data-export.service';
+import * as crypto from 'crypto';
+
+jest.mock('../data-export/data-export.service', () => ({
+  DataExportService: class DataExportService {},
+}));
 
 jest.mock('bcryptjs', () => ({
   hash: jest.fn(),
@@ -72,6 +77,7 @@ describe('UserService', () => {
   beforeEach(async () => {
     mockEmailService = {
       sendWelcomeEmail: jest.fn(),
+      sendRegistrationVerificationEmail: jest.fn().mockResolvedValue(undefined),
     };
     mockDataExportService = {
       cancelExportsForUser: jest.fn().mockResolvedValue(undefined),
@@ -239,7 +245,9 @@ describe('UserService', () => {
       mockRepository.findOne.mockResolvedValue(null);
       mockRepository.create.mockImplementation((userData) => userData);
       mockRepository.save.mockImplementation((userData) => userData);
-      mockEmailService.sendWelcomeEmail.mockResolvedValue(undefined);
+      mockEmailService.sendRegistrationVerificationEmail.mockResolvedValue(
+        undefined,
+      );
 
       const result = await service.create(
         validUserData.email,
@@ -267,7 +275,9 @@ describe('UserService', () => {
       mockRepository.findOne.mockResolvedValue(null);
       mockRepository.create.mockReturnValue(mockUser);
       mockRepository.save.mockResolvedValue(mockUser);
-      mockEmailService.sendWelcomeEmail.mockResolvedValue(undefined);
+      mockEmailService.sendRegistrationVerificationEmail.mockResolvedValue(
+        undefined,
+      );
 
       const result = await service.create(
         validUserData.email,
@@ -284,11 +294,24 @@ describe('UserService', () => {
         emailHash: CryptoUtil.hash(validUserData.email),
         password: 'hashedpassword',
         username: validUserData.username,
+        emailVerified: false,
+        registrationVerificationTokenHash: expect.any(String),
+        registrationVerificationTokenExpiresAt: expect.any(Date),
       });
       expect(mockRepository.save).toHaveBeenCalledWith(mockUser);
-      expect(mockEmailService.sendWelcomeEmail).toHaveBeenCalledWith(
+      const emailCall =
+        mockEmailService.sendRegistrationVerificationEmail.mock.calls[0];
+      expect(emailCall).toEqual([
         validUserData.email,
+        expect.any(String),
         validUserData.username,
+      ]);
+      const persistedRegistration = mockRepository.create.mock.calls[0][0];
+      expect(persistedRegistration.registrationVerificationTokenHash).toBe(
+        crypto.createHash('sha256').update(emailCall[1]).digest('hex'),
+      );
+      expect(persistedRegistration.registrationVerificationTokenHash).not.toBe(
+        emailCall[1],
       );
     });
 
@@ -365,11 +388,11 @@ describe('UserService', () => {
       ).rejects.toThrow(InternalServerErrorException);
     });
 
-    it('should continue registration even if welcome email fails', async () => {
+    it('keeps the pending registration usable if verification email delivery fails', async () => {
       mockRepository.findOne.mockResolvedValue(null);
       mockRepository.create.mockReturnValue(mockUser);
       mockRepository.save.mockResolvedValue(mockUser);
-      mockEmailService.sendWelcomeEmail.mockRejectedValue(
+      mockEmailService.sendRegistrationVerificationEmail.mockRejectedValue(
         new Error('Email error'),
       );
 
@@ -380,7 +403,112 @@ describe('UserService', () => {
       );
 
       expect(result).toEqual(mockUser);
-      expect(mockEmailService.sendWelcomeEmail).toHaveBeenCalled();
+      expect(
+        mockEmailService.sendRegistrationVerificationEmail,
+      ).toHaveBeenCalled();
+      expect(mockEmailService.sendWelcomeEmail).not.toHaveBeenCalled();
+    });
+
+    it('verifies a valid token once and clears its stored hash', async () => {
+      const token = 'synthetic-verification-token';
+      const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+      const verifiedUser = {
+        ...mockUser,
+        emailVerified: false,
+        registrationVerificationTokenHash: tokenHash,
+        getEmail: jest.fn().mockReturnValue(validUserData.email),
+      };
+      mockRepository.findOne.mockResolvedValue(verifiedUser);
+      mockRepository.update.mockResolvedValue({ affected: 1 });
+      mockEmailService.sendWelcomeEmail.mockResolvedValue(undefined);
+
+      await expect(service.verifyRegistrationEmail(token)).resolves.toEqual({
+        message: 'Email address verified. You can now sign in.',
+      });
+
+      expect(mockRepository.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            registrationVerificationTokenHash: tokenHash,
+            emailVerified: false,
+            registrationVerificationTokenExpiresAt: expect.any(Object),
+          }),
+        }),
+      );
+      expect(mockRepository.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: verifiedUser.id,
+          emailVerified: false,
+          registrationVerificationTokenHash: tokenHash,
+        }),
+        {
+          emailVerified: true,
+          registrationVerificationTokenHash: null,
+          registrationVerificationTokenExpiresAt: null,
+        },
+      );
+      expect(mockEmailService.sendWelcomeEmail).toHaveBeenCalledWith(
+        validUserData.email,
+        verifiedUser.username,
+      );
+    });
+
+    it('rejects invalid tokens and concurrent token replays', async () => {
+      mockRepository.findOne.mockResolvedValue(null);
+      await expect(
+        service.verifyRegistrationEmail('unknown-token'),
+      ).rejects.toThrow('Invalid or expired verification token');
+
+      mockRepository.findOne.mockResolvedValue(mockUser);
+      mockRepository.update.mockResolvedValue({ affected: 0 });
+      await expect(
+        service.verifyRegistrationEmail('already-consumed-token'),
+      ).rejects.toThrow('Invalid or expired verification token');
+    });
+
+    it('returns a generic resend response for missing accounts', async () => {
+      mockRepository.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.resendRegistrationVerification('unknown@example.com'),
+      ).resolves.toEqual({
+        message: 'If the address can be used, a verification email has been sent.',
+      });
+      expect(
+        mockEmailService.sendRegistrationVerificationEmail,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('rotates a pending token and returns the same generic response', async () => {
+      const pendingUser = {
+        ...mockUser,
+        emailVerified: false,
+        getEmail: jest.fn().mockReturnValue(validUserData.email),
+      };
+      mockRepository.findOne.mockResolvedValue(pendingUser);
+      mockRepository.update.mockResolvedValue({ affected: 1 });
+
+      await expect(
+        service.resendRegistrationVerification(validUserData.email),
+      ).resolves.toEqual({
+        message: 'If the address can be used, a verification email has been sent.',
+      });
+
+      expect(mockRepository.update).toHaveBeenCalledWith(
+        { id: pendingUser.id, emailVerified: false },
+        expect.objectContaining({
+          registrationVerificationTokenHash: expect.any(String),
+          registrationVerificationTokenExpiresAt: expect.any(Date),
+        }),
+      );
+      const emailedToken =
+        mockEmailService.sendRegistrationVerificationEmail.mock.calls[0][1];
+      const persistedTokenHash = mockRepository.update.mock.calls[0][1]
+        .registrationVerificationTokenHash;
+      expect(emailedToken).toEqual(expect.any(String));
+      expect(persistedTokenHash).toBe(
+        crypto.createHash('sha256').update(emailedToken).digest('hex'),
+      );
     });
 
     it('should handle empty username', async () => {
@@ -406,6 +534,9 @@ describe('UserService', () => {
         emailHash: CryptoUtil.hash(validUserData.email),
         password: 'hashedpassword',
         username: '',
+        emailVerified: false,
+        registrationVerificationTokenHash: expect.any(String),
+        registrationVerificationTokenExpiresAt: expect.any(Date),
       });
     });
 
@@ -439,6 +570,9 @@ describe('UserService', () => {
         emailHash: CryptoUtil.hash(validUserData.email),
         password: 'hashedpassword',
         username: specialUsername,
+        emailVerified: false,
+        registrationVerificationTokenHash: expect.any(String),
+        registrationVerificationTokenExpiresAt: expect.any(Date),
       });
     });
   });
@@ -495,11 +629,11 @@ describe('UserService', () => {
       expect(logged).not.toContain(data.email);
     });
 
-    it('does not log the email address when the welcome email fails', async () => {
+    it('does not log the email address when verification email delivery fails', async () => {
       mockRepository.findOne.mockResolvedValue(null);
       mockRepository.create.mockReturnValue(mockUser);
       mockRepository.save.mockResolvedValue(mockUser);
-      mockEmailService.sendWelcomeEmail.mockRejectedValue(new Error('smtp down'));
+      mockEmailService.sendRegistrationVerificationEmail.mockRejectedValue(new Error('smtp down'));
 
       await service.create(data.email, data.password, data.username, 'req-trace-3');
 

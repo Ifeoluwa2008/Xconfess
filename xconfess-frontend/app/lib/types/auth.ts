@@ -37,7 +37,7 @@ export interface LoginResponse {
  * Response from register endpoint
  */
 export interface RegisterResponse {
-  user: User;
+  message: string;
 }
 
 /**

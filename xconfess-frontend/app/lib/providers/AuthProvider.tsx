@@ -213,17 +213,18 @@ export function AuthProvider({ children }: AuthProviderProps) {
   };
 
 
-  //  * Register new user and auto-login
-
-
   const register = async (data: RegisterData): Promise<void> => {
     setState((prev) => ({ ...prev, isLoading: true, error: null }));
 
     try {
       await authApi.register(data);
-
-      // Auto-login after successful registration
-      await login({ email: data.email, password: data.password });
+      setState({
+        user: null,
+        isAuthenticated: false,
+        isLoading: false,
+        error: null,
+        isSessionExpired: false,
+      });
     } catch (error) {
       setState({
         user: null,
