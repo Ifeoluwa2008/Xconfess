@@ -211,8 +211,9 @@ Get user history including reports and confessions.
 
 #### POST /api/admin/users/:id/support-review
 Request a least-privilege, audited account snapshot for one of the supported
-support purposes. The purpose and scope must match. The endpoint fails closed
-if its access-decision audit record cannot be persisted.
+support purposes. The caller must have the user-management capability, and the
+purpose and scope must match. The endpoint fails closed if its access-decision
+audit record cannot be persisted.
 
 ```json
 {
@@ -225,6 +226,40 @@ if its access-decision audit record cannot be persisted.
 `security_status` returns only the account ID, active status, and whether
 two-factor authentication is enabled. Email addresses, message content,
 credentials, and other unrelated account fields are never returned.
+
+For a privacy-state preview, request `privacy_review` with the
+`privacy_status` scope. The response contains only the user's discoverability,
+reply, reaction, data-processing-consent, and personalization settings, plus
+up to 50 analytics-consent status records (policy version, consent state, and
+timestamps). It does not include the account ID, username, blocked/muted user
+IDs, anonymous identity links, content, credentials, or consent-record IDs.
+The access decision is audited before any snapshot is returned; audit or data
+lookup failures fail closed.
+
+```json
+{
+  "decision": "allowed",
+  "purpose": "privacy_review",
+  "scope": "privacy_status",
+  "subject": {
+    "privacy": {
+      "discoverable": false,
+      "canReceiveReplies": true,
+      "showReactions": true,
+      "dataProcessingConsent": false,
+      "personalizationEnabled": true
+    },
+    "analyticsConsents": [
+      {
+        "policyVersion": "2026.11-v1",
+        "consentGiven": false,
+        "updatedAt": "2026-12-01T10:00:00.000Z",
+        "withdrawnAt": "2026-12-01T10:00:00.000Z"
+      }
+    ]
+  }
+}
+```
 
 #### PATCH /api/admin/users/:id/ban
 Ban a user.

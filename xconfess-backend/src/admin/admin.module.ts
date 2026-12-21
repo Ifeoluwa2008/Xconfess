@@ -38,6 +38,7 @@ import { DiagnosticsBundleService } from './services/diagnostics-bundle.service'
 import { CrossDomainIntegrityService } from './services/cross-domain-integrity.service';
 import { AdminActionApproval } from './entities/admin-action-approval.entity';
 import { ModerationAccessGrant } from './entities/moderation-access-grant.entity';
+import { AnalyticsConsentRecord } from '../analytics/entities/analytics-consent-record.entity';
 import { ModerationPolicyRun } from './entities/moderation-policy-run.entity';
 import { ModerationGovernanceService } from './services/moderation-governance.service';
 import { ModerationGovernanceController } from './controllers/moderation-governance.controller';
@@ -51,6 +52,7 @@ import { ModerationAccessGrantGuard } from '../auth/guards/moderation-access-gra
       ModerationNoteTemplate,
       AnonymousConfession,
       User,
+      AnalyticsConsentRecord,
       UserAnonymousUser,
       Tip,
       NotificationTemplate, // Added

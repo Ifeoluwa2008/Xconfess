@@ -6,6 +6,7 @@ import { Report, ReportStatus } from "../entities/report.entity";
 import { AuditActionType } from "../../audit-log/audit-log.entity";
 import { AnonymousConfession } from "../../confession/entities/confession.entity";
 import { User } from "../../user/entities/user.entity";
+import { AnalyticsConsentRecord } from "../../analytics/entities/analytics-consent-record.entity";
 import {
   SupportAccessPurpose,
   SupportAccessScope,
@@ -92,6 +93,10 @@ describe("AdminService", () => {
     save: jest.fn(),
     count: jest.fn(),
     createQueryBuilder: jest.fn(),
+  };
+
+  const analyticsConsentRepository: any = {
+    find: jest.fn(),
   };
 
   const userAnonRepository: any = {
@@ -209,6 +214,7 @@ describe("AdminService", () => {
       reportRepository,
       confessionRepository,
       userRepository,
+      analyticsConsentRepository,
       userAnonRepository,
       tipRepository,
       moderationService as ModerationService,
@@ -326,6 +332,166 @@ describe("AdminService", () => {
         metadata: expect.objectContaining({
           decision: "denied",
           reason: "account_lookup_failed",
+        }),
+      }),
+    );
+  });
+
+  it("returns only allowlisted privacy and consent status after auditing", async () => {
+    userRepository.findOne.mockResolvedValue({
+      id: 17,
+      is_active: true,
+      privacySettings: {
+        isDiscoverable: false,
+        canReceiveReplies: true,
+        showReactions: false,
+        dataProcessingConsent: false,
+        blockedUserIds: [88],
+        mutedUserIds: [99],
+      },
+      personalizationEnabled: false,
+      password: "must-not-return",
+      emailEncrypted: "must-not-return",
+    });
+    analyticsConsentRepository.find.mockResolvedValue([
+      {
+        policyVersion: "policy-v2",
+        consentGiven: true,
+        withdrawnAt: null,
+        updatedAt: new Date("2026-01-02T00:00:00.000Z"),
+        id: "private-record-id",
+        userId: 17,
+      },
+      {
+        policyVersion: "policy-v1",
+        consentGiven: true,
+        withdrawnAt: new Date("2025-12-31T00:00:00.000Z"),
+        updatedAt: new Date("2025-12-31T00:00:00.000Z"),
+        id: "another-private-record-id",
+        userId: 17,
+      },
+    ]);
+
+    await expect(
+      service.reviewSupportAccess(
+        17,
+        {
+          purpose: SupportAccessPurpose.PRIVACY_REVIEW,
+          scope: SupportAccessScope.PRIVACY_STATUS,
+        },
+        4,
+      ),
+    ).resolves.toEqual({
+      decision: "allowed",
+      purpose: SupportAccessPurpose.PRIVACY_REVIEW,
+      scope: SupportAccessScope.PRIVACY_STATUS,
+      subject: {
+        privacy: {
+          discoverable: false,
+          canReceiveReplies: true,
+          showReactions: false,
+          dataProcessingConsent: false,
+          personalizationEnabled: false,
+        },
+        analyticsConsents: [
+          {
+            policyVersion: "policy-v2",
+            consentGiven: true,
+            updatedAt: new Date("2026-01-02T00:00:00.000Z"),
+            withdrawnAt: null,
+          },
+          {
+            policyVersion: "policy-v1",
+            consentGiven: false,
+            updatedAt: new Date("2025-12-31T00:00:00.000Z"),
+            withdrawnAt: new Date("2025-12-31T00:00:00.000Z"),
+          },
+        ],
+      },
+    });
+    expect(userRepository.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: {
+          id: true,
+          privacySettings: true,
+          personalizationEnabled: true,
+        },
+      }),
+    );
+    expect(analyticsConsentRepository.find).toHaveBeenCalledWith({
+      where: { userId: 17 },
+      select: {
+        policyVersion: true,
+        consentGiven: true,
+        withdrawnAt: true,
+        updatedAt: true,
+      },
+      order: { updatedAt: "DESC" },
+      take: 50,
+    });
+    expect(auditLogService.logRequired).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionType: AuditActionType.ADMIN_SUPPORT_ACCESS_REVIEWED,
+        metadata: expect.objectContaining({
+          decision: "allowed",
+          purpose: "privacy_review",
+          scope: "privacy_status",
+          entityId: "17",
+        }),
+      }),
+    );
+  });
+
+  it("fails closed and audits consent lookup failures", async () => {
+    userRepository.findOne.mockResolvedValue({
+      id: 17,
+      is_active: true,
+      privacySettings: {},
+      personalizationEnabled: true,
+    });
+    analyticsConsentRepository.find.mockRejectedValueOnce(
+      new Error("consent store unavailable"),
+    );
+
+    await expect(
+      service.reviewSupportAccess(
+        17,
+        {
+          purpose: SupportAccessPurpose.PRIVACY_REVIEW,
+          scope: SupportAccessScope.PRIVACY_STATUS,
+        },
+        4,
+      ),
+    ).rejects.toThrow("consent store unavailable");
+    expect(auditLogService.logRequired).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          decision: "denied",
+          reason: "consent_lookup_failed",
+        }),
+      }),
+    );
+  });
+
+  it("does not allow privacy status under another support purpose", async () => {
+    await expect(
+      service.reviewSupportAccess(
+        17,
+        {
+          purpose: SupportAccessPurpose.PRIVACY_REVIEW,
+          scope: SupportAccessScope.ACCOUNT_STATUS,
+        },
+        4,
+      ),
+    ).rejects.toThrow("not permitted");
+    expect(userRepository.findOne).not.toHaveBeenCalled();
+    expect(analyticsConsentRepository.find).not.toHaveBeenCalled();
+    expect(auditLogService.logRequired).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          decision: "denied",
+          purpose: "privacy_review",
+          scope: "account_status",
         }),
       }),
     );
