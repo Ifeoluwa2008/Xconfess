@@ -11,7 +11,14 @@ jest.mock('../data-export/data-export.service', () => ({
   DataExportService: class DataExportService {},
 }));
 
-describe('UserPublicController (#1730 request id)', () => {
+jest.mock('../email/email.service', () => ({
+  EmailService: class EmailService {},
+}));
+jest.mock('../data-export/data-export.service', () => ({
+  DataExportService: class DataExportService {},
+}));
+
+describe('UserPublicController', () => {
   let controller: UserPublicController;
   const mockUserService = {
     create: jest.fn(),
@@ -101,6 +108,18 @@ describe('UserPublicController (#1730 request id)', () => {
       dto.password,
       dto.username,
       undefined,
+    );
+  });
+
+  it('resolves a shared profile from the dedicated token header', async () => {
+    const profile = { username: 'alice' };
+    mockUserService.getProfileByShareToken.mockResolvedValue(profile);
+
+    await expect(controller.getSharedProfile('opaque-token')).resolves.toBe(
+      profile,
+    );
+    expect(mockUserService.getProfileByShareToken).toHaveBeenCalledWith(
+      'opaque-token',
     );
   });
 });

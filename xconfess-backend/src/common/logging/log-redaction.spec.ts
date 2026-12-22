@@ -28,10 +28,16 @@ describe('Log Redaction', () => {
     });
 
     it('redacts fields matching /token$/ pattern', () => {
-      const input = { message: 'auth', resetToken: 'xyz', sessionToken: 'abc' };
+      const input = {
+        message: 'auth',
+        resetToken: 'xyz',
+        sessionToken: 'abc',
+        profileShareToken: 'opaque-profile-share-secret',
+      };
       const result = redactLogPayload(input);
       expect(result.resetToken).toBe('[REDACTED]');
       expect(result.sessionToken).toBe('[REDACTED]');
+      expect(result.profileShareToken).toBe('[REDACTED]');
     });
 
     it('preserves requestId in logs', () => {

@@ -14,6 +14,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { MoreThan, Repository } from 'typeorm';
 import { User, UserRole } from './entities/user.entity';
+import { UserProfileShareLink } from './entities/user-profile-share-link.entity';
 import * as bcrypt from 'bcryptjs';
 import { UpdateUserProfileDto } from './dto/updateProfile.dto';
 import {
@@ -47,6 +48,8 @@ export const PERSONALIZATION_CACHE_NAMESPACES = [
   'recommendations',
 ] as const;
 
+const PROFILE_SHARE_LINK_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
 @Injectable()
 export class UserService {
   private readonly logger = new Logger(UserService.name);
@@ -54,6 +57,8 @@ export class UserService {
   constructor(
     @InjectRepository(User)
     private userRepository: Repository<User>,
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
     @Inject(forwardRef(() => EmailService))
     private emailService: EmailService,
     private readonly configService: ConfigService,
@@ -893,6 +898,96 @@ export class UserService {
       contentWarningsCollapsed:
         user.privacySettings?.contentWarningsCollapsed !== false,
     };
+  }
+
+  async createProfileShareLink(
+    userId: number,
+  ): Promise<{ id: string; token: string; expiresAt: Date }> {
+    return this.withPrimaryManager(async (manager) => {
+      const user = await manager.getRepository(User).findOne({
+        where: { id: userId },
+      });
+      if (!user) {
+        throw new NotFoundException('User not found');
+      }
+      if (!user.is_active || !user.isDiscoverable()) {
+        throw new ForbiddenException('Profile sharing is unavailable');
+      }
+
+      const token = crypto.randomBytes(32).toString('base64url');
+      const expiresAt = new Date(Date.now() + PROFILE_SHARE_LINK_TTL_MS);
+      const links = manager.getRepository(UserProfileShareLink);
+      const link = links.create({
+        userId,
+        tokenHash: crypto.createHash('sha256').update(token).digest('hex'),
+        expiresAt,
+        revokedAt: null,
+      });
+      const savedLink = await links.save(link);
+
+      return { id: savedLink.id, token, expiresAt: savedLink.expiresAt };
+    });
+  }
+
+  async revokeProfileShareLink(userId: number, shareId: string): Promise<void> {
+    return this.withPrimaryManager(async (manager) => {
+      const links = manager.getRepository(UserProfileShareLink);
+      const link = await links.findOne({
+        where: { id: shareId, userId },
+      });
+      if (!link) {
+        throw new NotFoundException('Profile share link not found');
+      }
+      if (link.revokedAt) {
+        return;
+      }
+
+      await links.update(
+        { id: shareId, userId, revokedAt: IsNull() },
+        { revokedAt: new Date() },
+      );
+    });
+  }
+
+  async getProfileByShareToken(token: string): Promise<{ username: string }> {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+      throw new NotFoundException('Profile share link not found');
+    }
+
+    return this.withPrimaryManager(async (manager) => {
+      const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+      const link = await manager
+        .getRepository(UserProfileShareLink)
+        .findOne({ where: { tokenHash } });
+      if (
+        !link ||
+        link.revokedAt ||
+        link.expiresAt.getTime() <= Date.now()
+      ) {
+        throw new NotFoundException('Profile share link not found');
+      }
+
+      const user = await manager.getRepository(User).findOne({
+        where: { id: link.userId },
+      });
+      if (!user || !user.is_active || !user.isDiscoverable()) {
+        throw new NotFoundException('Profile share link not found');
+      }
+
+      return { username: user.username };
+    });
+  }
+
+  private async withPrimaryManager<T>(
+    operation: (manager: EntityManager) => Promise<T>,
+  ): Promise<T> {
+    const queryRunner = this.dataSource.createQueryRunner('master');
+    await queryRunner.connect();
+    try {
+      return await operation(queryRunner.manager);
+    } finally {
+      await queryRunner.release();
+    }
   }
 
   private async enforcePrivacyPolicies(user: User): Promise<void> {

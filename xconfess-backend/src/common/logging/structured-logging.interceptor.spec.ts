@@ -10,6 +10,7 @@ function makeExecutionContext(overrides: Partial<{
   ip: string;
   statusCode: number;
   getHeader: (name: string) => string | undefined;
+  headers: Record<string, string>;
 }> = {}): ExecutionContext {
   const req = {
     method: overrides.method ?? 'GET',
@@ -17,7 +18,7 @@ function makeExecutionContext(overrides: Partial<{
     requestId: overrides.requestId,
     user: overrides.user,
     ip: overrides.ip ?? '127.0.0.1',
-    headers: {},
+    headers: overrides.headers ?? {},
   };
 
   const res = {
@@ -152,6 +153,21 @@ describe('StructuredLoggingInterceptor', () => {
         const logLine = logSpy.mock.calls[0][0];
         // The log line itself should not contain raw secrets
         expect(logLine).not.toContain('secret123');
+        done();
+      },
+    });
+  });
+
+  it('does not log profile-share tokens supplied in request headers', (done) => {
+    const token = 'opaque-profile-share-secret';
+    const ctx = makeExecutionContext({
+      url: '/api/users/shared-profile',
+      headers: { 'x-profile-share-token': token },
+    });
+
+    interceptor.intercept(ctx, makeCallHandler()).subscribe({
+      next: () => {
+        expect(logSpy.mock.calls[0][0]).not.toContain(token);
         done();
       },
     });

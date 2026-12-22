@@ -56,6 +56,7 @@ Both sets are active and should be treated as intentionally separate:
 - `POST /api/users/login`: user login route used by user flows
 - `POST /api/auth/login`: auth login route (also active)
 - `GET /api/users/profile` and `GET /api/auth/me`: both provide authenticated profile-style lookups
+- `GET /api/users/shared-profile`: public minimal profile lookup with a revocable share token in the `X-Profile-Share-Token` header
 - `POST /api/auth/forgot-password` and `POST /api/auth/reset-password`: password reset flow lives under `/auth/*`
 
 ### Guards used by the backend
@@ -295,9 +296,12 @@ The following list matches active `@Controller(...)` + method decorators.
 | POST | `/api/auth/forgot-password` |
 | POST | `/api/auth/reset-password` |
 | POST | `/api/users/register` |
+| GET | `/api/users/shared-profile` |
 | POST | `/api/users/login` |
 | GET | `/api/users/profile` |
 | PUT | `/api/users/profile` |
+| POST | `/api/users/me/profile-share-links` |
+| DELETE | `/api/users/me/profile-share-links/:shareId` |
 | POST | `/api/users/deactivate` |
 | POST | `/api/users/reactivate` |
 | GET | `/api/users/notification-preferences` |

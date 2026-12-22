@@ -18,7 +18,12 @@ import { AuditLogModule } from '../audit-log/audit-log.module';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, AnonymousUser, UserAnonymousUser]),
+    TypeOrmModule.forFeature([
+      User,
+      AnonymousUser,
+      UserAnonymousUser,
+      UserProfileShareLink,
+    ]),
     CacheModule.register(),
     forwardRef(() => FeatureFlagsModule),
     forwardRef(() => AuthModule),

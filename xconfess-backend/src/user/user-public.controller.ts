@@ -7,7 +7,13 @@ import {
   Req,
 } from '@nestjs/common';
 import type { Request } from 'express';
-import { ApiBody, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBody,
+  ApiHeader,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { RegisterDto } from '../auth/dto/register.dto';
 import { VerifyRegistrationEmailDto } from '../auth/dto/verify-registration-email.dto';
 import { ResendRegistrationVerificationDto } from '../auth/dto/resend-registration-verification.dto';
@@ -19,6 +25,22 @@ import { UserService } from './user.service';
 @Controller('users')
 export class UserPublicController {
   constructor(private readonly userService: UserService) {}
+
+  @Get('shared-profile')
+  @ApiOperation({
+    summary: 'View a minimal profile through a revocable share link',
+  })
+  @ApiHeader({
+    name: 'X-Profile-Share-Token',
+    required: true,
+    description: 'Opaque profile share token; never include it in the URL.',
+  })
+  @ApiResponse({ status: 200, description: 'Minimal public profile.' })
+  async getSharedProfile(
+    @Headers('x-profile-share-token') token?: string,
+  ): Promise<{ username: string }> {
+    return this.userService.getProfileByShareToken(token ?? '');
+  }
 
   @Post('register')
   @HttpCode(HttpStatus.ACCEPTED)
