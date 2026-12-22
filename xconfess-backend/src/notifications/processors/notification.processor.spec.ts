@@ -8,7 +8,11 @@ describe('NotificationProcessor', () => {
   let processor: NotificationProcessor;
   let emailNotificationService: { sendEmail: jest.Mock };
   let dlqQueue: { add: jest.Mock };
-  let appLogger: { incrementCounter: jest.Mock; observeTimer: jest.Mock };
+  let appLogger: {
+    incrementCounter: jest.Mock;
+    observeTimer: jest.Mock;
+    error: jest.Mock;
+  };
 
   beforeEach(() => {
     emailNotificationService = {
@@ -22,6 +26,7 @@ describe('NotificationProcessor', () => {
     appLogger = {
       incrementCounter: jest.fn(),
       observeTimer: jest.fn(),
+      error: jest.fn(),
     };
 
     processor = new NotificationProcessor(
@@ -153,6 +158,42 @@ describe('NotificationProcessor', () => {
       }),
       expect.objectContaining({ removeOnComplete: false, removeOnFail: false }),
     );
+  });
+
+  it('still dead-letters an exhausted job when receipt persistence fails', async () => {
+    const notificationRepository = {
+      update: jest.fn().mockRejectedValue(new Error('database unavailable')),
+    };
+    processor = new NotificationProcessor(
+      emailNotificationService as unknown as EmailNotificationService,
+      dlqQueue as unknown as Queue<NotificationJobData>,
+      appLogger as unknown as AppLogger,
+      notificationRepository as never,
+    );
+    const job = {
+      name: 'send-notification',
+      id: 'job-receipt-failure',
+      attemptsMade: 3,
+      data: {
+        userId: 'user-3',
+        notificationId: 'notification-1',
+        type: 'test',
+        title: 'Title',
+        message: 'Message',
+      },
+      opts: { attempts: 3 },
+    } as unknown as Job<NotificationJobData>;
+
+    await expect(
+      processor.onFailed(job, new Error('terminal failure')),
+    ).resolves.toBeUndefined();
+
+    expect(notificationRepository.update).toHaveBeenCalledWith(
+      { id: 'notification-1', userId: 'user-3' },
+      expect.objectContaining({ emailDeliveryStatus: 'failed' }),
+    );
+    expect(appLogger.error).toHaveBeenCalled();
+    expect(dlqQueue.add).toHaveBeenCalledTimes(1);
   });
 
   // ── Backpressure / retry behavior (issue #1815) ─────────────────────────

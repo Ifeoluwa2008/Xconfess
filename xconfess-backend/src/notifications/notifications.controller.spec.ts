@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotificationController } from './notifications.controller';
 import { NotificationService } from './services/notification.service';
+import { NotificationChannelVerificationService } from './services/notification-channel-verification.service';
 
 describe('NotificationsController', () => {
   let controller: NotificationController;
@@ -11,6 +12,10 @@ describe('NotificationsController', () => {
       providers: [
         {
           provide: NotificationService,
+          useValue: {},
+        },
+        {
+          provide: NotificationChannelVerificationService,
           useValue: {},
         },
       ],
