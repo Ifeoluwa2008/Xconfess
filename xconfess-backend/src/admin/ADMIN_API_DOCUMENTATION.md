@@ -10,6 +10,32 @@ All admin endpoints require:
 
 ## Endpoints
 
+### Media attachment metadata integrity
+
+#### GET /api/admin/media/attachments/reconciliation?limit=50
+Returns a bounded, privacy-safe consistency report for `media_thumbnail_jobs`.
+The current backend has no object-storage listing adapter, so this endpoint
+checks database metadata only and explicitly reports
+`storageObjectsInspected: false`. It does not return file keys, file contents,
+or signed URLs.
+
+#### POST /api/admin/media/attachments/reconciliation/repair
+Requires admin authorization, `CAPABILITY_RUN_DIAGNOSTICS`, and recent step-up
+proof. The request accepts 1–200 job IDs and `dryRun` (default `true`):
+
+```json
+{
+  "jobIds": ["c0a80101-0000-4000-8000-000000000001"],
+  "dryRun": true
+}
+```
+
+Preview identifies only completed jobs missing an output key. Set `dryRun` to
+`false` to mark those exact still-matching jobs failed with a generic
+reconciliation reason. Repeating the operation is safe. The repair never
+deletes storage objects; job records with a key but inconsistent status or
+size are reported but not automatically repaired.
+
 ### Reports
 
 #### GET /api/admin/reports

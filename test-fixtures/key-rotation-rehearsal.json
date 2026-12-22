@@ -1,0 +1,16 @@
+{
+  "sourceVersion": "v1",
+  "targetVersion": "v2",
+  "batchSize": 2,
+  "testKeys": {
+    "v1": "1111111111111111111111111111111111111111111111111111111111111111",
+    "v2": "2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  "rows": [
+    { "id": "row-001", "content": "synthetic fixture row one" },
+    { "id": "row-002", "content": "synthetic fixture row two" },
+    { "id": "row-003", "content": "synthetic fixture row three" },
+    { "id": "row-004", "content": "synthetic fixture row four" },
+    { "id": "row-005", "content": "synthetic fixture row five" }
+  ]
+}
