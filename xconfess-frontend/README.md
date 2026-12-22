@@ -9,6 +9,16 @@ Next.js 16 App Router frontend for xConfess.
 - `AuthProvider` and `AuthGuard` control runtime route protection
 - Development-only auth bypass is available with `NEXT_PUBLIC_DEV_BYPASS_AUTH=true`
 - NextAuth is not used in this codebase
+- Browser entry points and their imports are checked for server-only packages,
+  private environment variables, and API route handlers by
+  `node scripts/check-frontend-boundaries.js` from the repository root.
+- Shared browser configuration lives in `app/lib/config.ts`; private backend
+  configuration belongs in `app/lib/server-config.ts` and server-only modules.
+- Client dependency graphs may read `NEXT_PUBLIC_*` values and `NODE_ENV`, but
+  may not import Node built-ins, `server-only`, `next/headers`, `next/server`,
+  database/worker packages (including TypeORM, PostgreSQL, and BullMQ), or App
+  Router `route.*` handlers. Keep server data access in server-only modules and
+  go through the frontend proxy routes from browser code.
 
 ## What the Frontend Covers
 
@@ -90,7 +100,7 @@ cp .env.example .env.local
 | `NEXT_PUBLIC_ENABLE_DEV_MOCK_ADMIN_LOGIN` | `false` | Show mock admin login button (dev only). |
 | `NEXT_PUBLIC_ERROR_TRACKING_URL` | — | Error tracking ingest URL (e.g. Sentry). |
 
-> **Note:** `BACKEND_URL` is not a valid variable in this project. All proxy routes use `BACKEND_API_URL` via `getApiBaseUrl()` in `app/lib/config.ts`. The resolver accepts either `http://localhost:5000` or `http://localhost:5000/api`, but `.env.example` uses the explicit `/api` form so route construction is obvious. The startup validator (`instrumentation.ts`) warns if `BACKEND_API_URL` is missing, or throws at boot when `STRICT_ENV_VALIDATION=true`.
+> **Note:** `BACKEND_URL` is not a valid variable in this project. Server-only proxy routes use `BACKEND_API_URL` via `getServerApiBaseUrl()` in `app/lib/server-config.ts`; browser-safe code uses only `NEXT_PUBLIC_API_URL` via `app/lib/config.ts`. Both resolvers accept either `http://localhost:5000` or `http://localhost:5000/api`, but `.env.example` uses the explicit `/api` form so route construction is obvious. The startup validator (`instrumentation.ts`) warns if `BACKEND_API_URL` is missing, or throws at boot when `STRICT_ENV_VALIDATION=true`.
 
 ## Error Handling & Resilience
 

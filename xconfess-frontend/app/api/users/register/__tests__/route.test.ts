@@ -12,8 +12,8 @@ function makeRequest(body: unknown, url = "https://xconfess.vercel.app/api/users
 
 async function loadRouteWithBaseUrl(baseUrl: string | Error) {
   jest.resetModules();
-  jest.doMock("@/app/lib/config", () => ({
-    getApiBaseUrl: () => {
+  jest.doMock("@/app/lib/server-config", () => ({
+    getServerApiBaseUrl: () => {
       if (baseUrl instanceof Error) throw baseUrl;
       return baseUrl;
     },
@@ -28,7 +28,7 @@ describe("POST /api/users/register", () => {
   });
 
   afterEach(() => {
-    jest.dontMock("@/app/lib/config");
+    jest.dontMock("@/app/lib/server-config");
   });
 
   it("proxies registration to the configured Render backend", async () => {
