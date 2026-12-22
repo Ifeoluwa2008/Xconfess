@@ -2,6 +2,7 @@ import { ArgumentsHost } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
 import { ThrottlerExceptionFilter, RateLimitErrorBody } from './throttler-exception.filter';
 import { ErrorCode } from '../errors/error-codes';
+import { AppLogger } from '../../logger/logger.service';
 
 function makeHost(
   reqOverrides: object = {},
@@ -48,6 +49,24 @@ describe('ThrottlerExceptionFilter', () => {
     const res = host.switchToHttp().getResponse() as any;
     filter.catch(makeException(30), host);
     expect(res.status).toHaveBeenCalledWith(429);
+  });
+
+  it('records denied account recovery rate-limit decisions', () => {
+    const appLogger = new AppLogger();
+    const recoveryFilter = new ThrottlerExceptionFilter(appLogger);
+    const host = makeHost({ url: '/api/auth/forgot-password' });
+
+    recoveryFilter.catch(makeException(30), host);
+
+    expect(appLogger.getMetricsSnapshot().counters).toContainEqual(
+      expect.objectContaining({
+        name: 'account_recovery_rate_limit_decisions',
+        labels: {
+          recovery_decision: 'denied',
+          recovery_operation: 'password_request',
+        },
+      }),
+    );
   });
 
   it('response body has statusCode 429 (not status)', () => {

@@ -111,6 +111,12 @@ or
 }
 ```
 
+Account recovery emits aggregate operator metrics for outcomes and rate-limit
+decisions. Recovery metric labels are limited to the operation
+(`password_request` or `password_reset`) and finite outcome or decision values.
+Emails, IP addresses, reset tokens, account/user identifiers, and other request
+values are not included in metric labels.
+
 ### 4) Reset password (`POST /api/auth/reset-password`)
 
 ```json

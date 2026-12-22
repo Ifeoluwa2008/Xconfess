@@ -5,6 +5,7 @@ import {
   Post,
   Req,
   UseGuards,
+  Optional,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
@@ -18,6 +19,7 @@ import { AuthenticatedRequest } from './interfaces/jwt-payload.interface';
 import { ChangeEmailDto } from './dto/change-email.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { VerifyEmailChangeDto } from './dto/verify-email-change.dto';
+import { RecoveryTelemetry } from './recovery-telemetry';
 
 @ApiTags('Authentication')
 @Controller('auth')
@@ -25,6 +27,8 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly stepUpService: StepUpService,
+    @Optional()
+    private readonly recoveryTelemetry?: RecoveryTelemetry,
   ) {}
 
   @Post('step-up')
@@ -40,6 +44,10 @@ export class AuthController {
   @Post('forgot-password')
   @ApiOperation({ summary: 'Request a password reset email' })
   async forgotPassword(@Body() dto: ForgotPasswordDto, @Req() request: Request) {
+    this.recoveryTelemetry?.recordRateLimitDecision(
+      'password_request',
+      'allowed',
+    );
     const forwardedFor = request.headers['x-forwarded-for'];
     const ipAddress =
       request.ip ??
@@ -65,6 +73,10 @@ export class AuthController {
   @Post('reset-password')
   @ApiOperation({ summary: 'Reset a password with a recovery token' })
   async resetPassword(@Body() dto: ResetPasswordDto) {
+    this.recoveryTelemetry?.recordRateLimitDecision(
+      'password_reset',
+      'allowed',
+    );
     return this.authService.resetPassword(dto.token, dto.newPassword);
   }
 

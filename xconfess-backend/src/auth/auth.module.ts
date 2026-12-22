@@ -19,6 +19,7 @@ import { EmailModule } from '../email/email.module';
 import { PasswordReset } from './entities/password-reset.entity';
 import { KeyRotationService } from '../securits/key-rotation.service';
 import { KeyRotationModule } from '../securits/key-rotation.module';
+import { RecoveryTelemetry } from './recovery-telemetry';
 
 function buildJwtOptions(
   configService: ConfigService,
@@ -66,6 +67,7 @@ function buildJwtOptions(
     OptionalJwtAuthGuard,
     RateLimitStore,
     RateLimitGuard,
+    RecoveryTelemetry,
   ],
   exports: [
     AuthService,
@@ -77,6 +79,7 @@ function buildJwtOptions(
     OptionalJwtAuthGuard,
     RateLimitStore,
     RateLimitGuard,
+    RecoveryTelemetry,
   ],
 })
 export class AuthModule {}

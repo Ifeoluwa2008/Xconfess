@@ -25,6 +25,7 @@ import { ErrorCode } from '../common/errors/error-codes';
 import { HttpStatus } from '@nestjs/common';
 import { getDefaultAdminStellarInvocationScopes } from '../stellar/stellar-invocation-policy';
 import { AnalyticsEventService } from '../analytics/analytics-event.service';
+import { RecoveryTelemetry } from './recovery-telemetry';
 
 export interface AuthSessionResult {
   access_token: string;
@@ -65,6 +66,8 @@ export class AuthService {
     private lockoutService: LockoutService,
     @Optional()
     private readonly analyticsEventService?: AnalyticsEventService,
+    @Optional()
+    private readonly recoveryTelemetry?: RecoveryTelemetry,
   ) {}
 
   /**
@@ -375,10 +378,13 @@ export class AuthService {
         await this.passwordResetService.consumeValidToken(token);
 
       if (!reset) {
-        this.logger.warn(`Reset token rejected`, {
-          reason,
-          selectorHash: token ? token.slice(0, 8) : undefined,
-        });
+        this.recoveryTelemetry?.recordOutcome(
+          'password_reset',
+          reason === 'invalid' || reason === 'expired' || reason === 'reused'
+            ? reason
+            : 'invalid',
+        );
+        this.logger.warn(`Reset token rejected`, { reason });
 
         switch (reason) {
           case 'invalid':
@@ -413,6 +419,7 @@ export class AuthService {
 
       // Password reset invalidates all prior sessions.
       this.revokeUserSessions(reset.userId, 'password_reset');
+      this.recoveryTelemetry?.recordOutcome('password_reset', 'success');
 
       this.logger.log(`Password reset successful`, {
         maskedUserId: maskUserId(reset.userId),
@@ -433,6 +440,7 @@ export class AuthService {
         throw error;
       }
 
+      this.recoveryTelemetry?.recordOutcome('password_reset', 'failure');
       this.logger.error(`Password reset failed: ${errorMessage}`, {
         error: errorMessage,
       });
@@ -504,6 +512,10 @@ export class AuthService {
       }
 
       if (!user) {
+        this.recoveryTelemetry?.recordOutcome(
+          'password_request',
+          'accepted',
+        );
         this.logger.warn(`Password reset attempted for non-existent user`, {
           maskedUserId: forgotPasswordDto.userId
             ? maskUserId(forgotPasswordDto.userId)
@@ -526,6 +538,10 @@ export class AuthService {
         token,
         user.username,
       );
+      this.recoveryTelemetry?.recordOutcome(
+        'password_request',
+        'accepted',
+      );
 
       this.logger.log(`Password reset email sent successfully`, {
         maskedUserId: maskUserId(user.id),
@@ -544,6 +560,10 @@ export class AuthService {
         throw error;
       }
 
+      this.recoveryTelemetry?.recordOutcome(
+        'password_request',
+        'failure',
+      );
       this.logger.error(`Forgot password process failed: ${errorMessage}`, {
         maskedUserId: forgotPasswordDto.userId
           ? maskUserId(forgotPasswordDto.userId)

@@ -2,6 +2,8 @@ import { ExceptionFilter, Catch, ArgumentsHost, Logger } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { ThrottlerException } from '@nestjs/throttler';
 import { ErrorCode } from '../errors/error-codes';
+import { AppLogger } from '../../logger/logger.service';
+import { RecoveryTelemetry } from '../../auth/recovery-telemetry';
 
 export interface RateLimitErrorBody {
   statusCode: 429;
@@ -16,6 +18,11 @@ export interface RateLimitErrorBody {
 @Catch(ThrottlerException)
 export class ThrottlerExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(ThrottlerExceptionFilter.name);
+  private readonly recoveryTelemetry: RecoveryTelemetry;
+
+  constructor(appLogger: AppLogger = new AppLogger()) {
+    this.recoveryTelemetry = new RecoveryTelemetry(appLogger);
+  }
 
   catch(exception: ThrottlerException, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
@@ -33,6 +40,18 @@ export class ThrottlerExceptionFilter implements ExceptionFilter {
     this.logger.warn(
       `RATE_LIMIT_EXCEEDED method=${request.method} path=${request.url} ip=${request.ip} requestId=${requestId} retryAfter=${retryAfter}`,
     );
+
+    if (/\/auth\/forgot-password(?:[/?]|$)/.test(request.url)) {
+      this.recoveryTelemetry.recordRateLimitDecision(
+        'password_request',
+        'denied',
+      );
+    } else if (/\/auth\/reset-password(?:[/?]|$)/.test(request.url)) {
+      this.recoveryTelemetry.recordRateLimitDecision(
+        'password_reset',
+        'denied',
+      );
+    }
 
     const body: RateLimitErrorBody = {
       statusCode: 429,

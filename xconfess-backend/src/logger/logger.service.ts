@@ -11,6 +11,16 @@ type MetricLabels = Record<string, string | number | boolean>;
 type EventSeverity = 'info' | 'warning' | 'alert';
 
 const METRIC_LABEL_VALUES: Record<string, readonly string[]> = {
+  recovery_operation: ['password_request', 'password_reset'],
+  recovery_outcome: [
+    'accepted',
+    'failure',
+    'success',
+    'invalid',
+    'expired',
+    'reused',
+  ],
+  recovery_decision: ['allowed', 'denied'],
   channel: ['email', 'in_app', 'push'],
   jobName: ['send-notification', 'dead-letter', 'process-export'],
   notificationType: [
