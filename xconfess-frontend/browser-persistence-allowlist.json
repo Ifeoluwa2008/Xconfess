@@ -85,6 +85,10 @@
       "reason": "Reviewed allowlisted browser persistence use; no private API response or credential may be stored."
     },
     {
+      "path": "app/lib/store/topicInclusionStore.ts",
+      "reason": "Reviewed allowlisted browser persistence use; stores user topic inclusion/exclusion preferences for discovery feeds (blacklist/whitelist mode); no private API response or credential may be stored."
+    },
+    {
       "path": "app/lib/utils/anonymousPrompts.ts",
       "reason": "Reviewed allowlisted browser persistence use; no private API response or credential may be stored."
     },
