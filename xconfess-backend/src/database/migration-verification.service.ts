@@ -27,7 +27,27 @@ export interface MigrationDriftResult {
   pendingMigrations: string[];
   unknownAppliedMigrations: string[];
   schemaChanges: string[];
+  encryptionKeyCompatibility?: {
+    ok: boolean;
+    field: 'anonymous_confessions.key_version';
+    unavailableVersionCount: number;
+    configuredKeyCount: number;
+    currentKeyConfigured: boolean;
+  };
   queryError?: string;
+}
+
+export function getConfiguredEncryptionKeyVersions(
+  env: NodeJS.ProcessEnv = process.env,
+): Set<string> {
+  const versions = new Set<string>();
+  for (let index = 1; ; index++) {
+    const version = `v${index}`;
+    const value = env[`ENCRYPTION_MASTER_KEY_${version}`];
+    if (!value || !/^[a-f\d]{64}$/i.test(value)) break;
+    versions.add(version);
+  }
+  return versions;
 }
 
 function getMigrationHint(column: string): string {
@@ -94,15 +114,41 @@ export class MigrationVerificationService implements OnModuleInit {
         query.query.replace(/'[^']*'/g, "'[redacted]'").trim(),
       );
 
+      const configuredKeyVersions = getConfiguredEncryptionKeyVersions();
+      const currentVersion = process.env.ENCRYPTION_CURRENT_KEY_VERSION;
+      const hasCurrentKey =
+        !!currentVersion && configuredKeyVersions.has(currentVersion);
+      const persistedKeyVersions = (await queryRunner.query(`
+        SELECT DISTINCT "key_version" AS "keyVersion"
+        FROM "anonymous_confessions"
+        WHERE "encrypted_content" IS NOT NULL
+          AND "encrypted_content" <> ''
+          AND "wrapped_dek" IS NOT NULL
+          AND "wrapped_dek" <> ''
+      `)) as Array<{ keyVersion: string | null }>;
+      const unavailableVersions = persistedKeyVersions.filter(
+        ({ keyVersion }) =>
+          !keyVersion || !configuredKeyVersions.has(keyVersion),
+      );
+      const encryptionKeyCompatibility = {
+        ok: hasCurrentKey && unavailableVersions.length === 0,
+        field: 'anonymous_confessions.key_version' as const,
+        unavailableVersionCount: unavailableVersions.length,
+        configuredKeyCount: configuredKeyVersions.size,
+        currentKeyConfigured: hasCurrentKey,
+      };
+
       await queryRunner.commitTransaction();
       return {
         ok:
           pendingMigrations.length === 0 &&
           unknownAppliedMigrations.length === 0 &&
-          schemaChanges.length === 0,
+          schemaChanges.length === 0 &&
+          encryptionKeyCompatibility.ok,
         pendingMigrations,
         unknownAppliedMigrations,
         schemaChanges,
+        encryptionKeyCompatibility,
       };
     } catch {
       if (queryRunner.isTransactionActive) {

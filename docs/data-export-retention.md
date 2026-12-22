@@ -12,11 +12,28 @@ Reference for export job lifecycle, download token behaviour, and retention defa
 
 ## Export Manifest
 
-Exports include `export_manifest.json` with `schemaVersion: "1.0"`. The manifest
-lists each exported file, its source, and each field's type and nullability.
-It does not include credentials, tokens, staff-only moderation annotations,
-internal secret names, or deleted content. The field descriptions are additive
-metadata and do not change the existing ZIP or JSON download contract.
+Exports include `export_manifest.json` with both `schemaVersion: "1.1"` and
+`generationVersion: "1.0.0"`. Schema `1.0` is also supported for existing
+archives; it has no `generationVersion` and is treated as a legacy generation.
+Unknown schema versions are rejected with an explicit unsupported-version
+error. The manifest lists each exported file, its source, and each field's type
+and nullability. It does not include credentials, tokens, staff-only
+moderation annotations, internal secret names, or deleted content.
+
+The authenticated `GET /data-export/preview` endpoint returns section counts
+and a rough size estimate only. It never includes record contents or enqueues a
+job, and its response warns that eligibility can change before generation.
+
+For a chunked export, the initial signed download returns a manifest containing
+the schema/generation versions, total size, archive checksum, and ordered
+`{index, size, checksum, downloadUrl}` chunk descriptors. `manifestChecksum`
+binds those descriptors to the request and is included in every signed chunk
+URL. Each chunk URL is valid only through the response's `expiresAt`, which is
+the earlier of the configured TTL and the export's retention deadline. Clients
+can resume by downloading only missing indexes, but should verify every chunk
+with SHA-256 and compare the final concatenated archive checksum. A mismatched
+chunk or manifest is rejected; detected corruption marks the export failed and
+purges all chunks so a partial archive cannot remain READY.
 
 See the [Data Export Data Dictionary](./data-export-data-dictionary.md) for
 synthetic field examples, collection details, and privacy rationale.
@@ -38,6 +55,9 @@ The worker records a hash of the owner's privacy state when processing starts, c
 
 Apply migration `AddExportPrivacySnapshotVersion20261021000001` before deploying this behavior. Exports created before the migration have no fingerprint and will be invalidated on their next link or download attempt.
 
+Apply migration `AddExportManifestAndCleanupCheckpoints20261222000001` before
+deploying versioned manifests and resumable chunks.
+
 ## Download Token Rules
 
 1. A one-time random nonce is generated per `generateSignedDownloadUrl()` call.
@@ -53,6 +73,16 @@ Apply migration `AddExportPrivacySnapshotVersion20261021000001` before deploying
 | Yes | Yes | `true` | `false` |
 | Yes | No | `false` | `true` |
 | No | - | `false` | `false` |
+
+## Retention garbage collection
+
+The daily cleanup scans in bounded batches (default 100, configurable with
+`EXPORT_CLEANUP_BATCH_SIZE`) and persists a cursor for expired exports and
+orphan chunk rows. It clears old artifact bytes/checksums while retaining
+lifecycle rows for audit. Pending, processing, failed/retryable jobs, and READY
+exports still inside the download TTL are excluded. A failed batch does not
+advance its checkpoint; rerunning is idempotent. `EXPORT_CLEANUP_DRY_RUN=true`
+reports aggregate counts without changing artifacts or checkpoints.
 
 ## Code References
 

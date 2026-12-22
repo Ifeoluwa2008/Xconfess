@@ -13,7 +13,12 @@ import { ExportRequest } from './entities/export-request.entity';
 import { ExportChunk } from './entities/export-chunk.entity';
 import { User } from '../user/entities/user.entity';
 import { AuditLogService } from '../audit-log/audit-log.service';
-import { EXPORT_QUEUE_NAME } from './data-export.constants';
+import {
+  EXPORT_GENERATION_VERSION,
+  EXPORT_QUEUE_NAME,
+  EXPORT_SCHEMA_VERSION,
+  getChunkManifestChecksum,
+} from './data-export.constants';
 import { CancellationContext } from '../common/cancellation/cancellation-context';
 import { ErrorCode } from '../common/errors/error-codes';
 
@@ -53,6 +58,7 @@ describe('DataExportService', () => {
 
   const mockChunkRepository = {
     findOne: jest.fn(),
+    find: jest.fn(),
     delete: jest.fn(),
   };
 
@@ -101,6 +107,8 @@ describe('DataExportService', () => {
     mockQueryBuilder.andWhere.mockClear();
     mockQueryBuilder.execute.mockClear();
     mockChunkRepository.findOne.mockReset();
+    mockChunkRepository.find.mockReset();
+    mockChunkRepository.find.mockResolvedValue([]);
     mockChunkRepository.delete.mockReset();
     mockUserRepository.findOne.mockReset();
     mockUserRepository.findOne.mockResolvedValue({
@@ -289,10 +297,11 @@ describe('DataExportService', () => {
         expect.arrayContaining([
           expect.objectContaining({ id: 'req-proc-1', status: 'PROCESSING' }),
         ]),
-        {
+        expect.objectContaining({
           status: 'PROCESSING',
           processingAt: new Date('2026-03-24T22:05:00.000Z'),
-        },
+          privacySnapshotVersion: 'snapshot-v1',
+        }),
       );
     } finally {
       jest.useRealTimers();
@@ -416,11 +425,17 @@ describe('DataExportService', () => {
         jobId: 'job-22',
       });
 
-      expect(mockExportRepository.update).toHaveBeenCalledWith('req-5', {
+      expect(mockExportRepository.update).toHaveBeenCalledWith('req-5', expect.objectContaining({
         fileData: Buffer.from('payload'),
         status: 'READY',
+        schemaVersion: EXPORT_SCHEMA_VERSION,
+        generationVersion: EXPORT_GENERATION_VERSION,
+        combinedChecksum: crypto
+          .createHash('sha256')
+          .update(Buffer.from('payload'))
+          .digest('hex'),
         completedAt: new Date('2026-03-24T22:15:00.000Z'),
-      });
+      }));
       expect(mockAuditLogService.logExportLifecycleEvent).toHaveBeenCalledWith(
         expect.objectContaining({
           action: 'generation_completed',
@@ -632,11 +647,23 @@ describe('DataExportService', () => {
     });
 
     it('should generate a valid URL for a specific chunk', async () => {
-      const url = await service.generateSignedDownloadUrl('req-123', 'user-456', 5);
+      const url = await service.generateSignedDownloadUrl(
+        'req-123',
+        'user-456',
+        5,
+        'a'.repeat(64),
+      );
       expect(url).toContain('/api/data-export/download/req-123');
       expect(url).toContain('userId=user-456');
       expect(url).toContain('chunk=5');
+      expect(url).toContain(`manifestChecksum=${'a'.repeat(64)}`);
       expect(url).toContain('signature=');
+    });
+
+    it('does not issue unbound chunk URLs', async () => {
+      await expect(
+        service.generateSignedDownloadUrl('req-123', 'user-456', 5),
+      ).rejects.toThrow('must be bound to an export manifest');
     });
   });
 
@@ -649,18 +676,55 @@ describe('DataExportService', () => {
     });
 
     it('should return the chunk if it exists and user owns the request', async () => {
+      const fileData = Buffer.from('synthetic chunk');
+      const checksum = crypto
+        .createHash('sha256')
+        .update(fileData)
+        .digest('hex');
+      const manifestChecksum = getChunkManifestChecksum({
+        requestId: 'req-1',
+        schemaVersion: EXPORT_SCHEMA_VERSION,
+        generationVersion: EXPORT_GENERATION_VERSION,
+        chunkCount: 1,
+        totalSize: String(fileData.length),
+        checksum,
+        chunks: [{ index: 0, size: fileData.length, checksum }],
+      });
       mockExportRepository.findOne.mockResolvedValue({
         id: 'req-1',
         userId: 'user-1',
+        status: 'READY',
+        isChunked: true,
+        chunkCount: 1,
+        totalSize: String(fileData.length),
+        combinedChecksum: checksum,
+        schemaVersion: EXPORT_SCHEMA_VERSION,
+        generationVersion: EXPORT_GENERATION_VERSION,
+        manifestChecksum,
       });
-      const mockChunk = { id: 'chunk-1', chunkIndex: 0 };
+      const mockChunk = {
+        id: 'chunk-1',
+        exportRequestId: 'req-1',
+        chunkIndex: 0,
+        fileData,
+        chunkSize: fileData.length,
+        checksum,
+      };
       mockChunkRepository.findOne.mockResolvedValue(mockChunk);
+      mockChunkRepository.find.mockResolvedValue([
+        { chunkIndex: 0, chunkSize: fileData.length, checksum },
+      ]);
 
-      const result = await service.getExportChunk('req-1', 'user-1', 0);
+      const result = await service.getExportChunk(
+        'req-1',
+        'user-1',
+        0,
+        manifestChecksum,
+      );
       expect(result).toEqual(mockChunk);
-      expect(mockExportRepository.findOne).toHaveBeenCalledWith({
-        where: { id: 'req-1', userId: 'user-1' },
-      });
+      expect(mockExportRepository.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'req-1', userId: 'user-1' } }),
+      );
       expect(mockChunkRepository.findOne).toHaveBeenCalledWith({
         where: { exportRequestId: 'req-1', chunkIndex: 0 },
       });
@@ -811,8 +875,19 @@ describe('DataExportService', () => {
     });
 
     it('should include chunk index in signature for chunked exports', async () => {
-      const url1 = await service.generateSignedDownloadUrl('req-1', 'user-1', 0);
-      const url2 = await service.generateSignedDownloadUrl('req-1', 'user-1', 1);
+      const manifestChecksum = 'a'.repeat(64);
+      const url1 = await service.generateSignedDownloadUrl(
+        'req-1',
+        'user-1',
+        0,
+        manifestChecksum,
+      );
+      const url2 = await service.generateSignedDownloadUrl(
+        'req-1',
+        'user-1',
+        1,
+        manifestChecksum,
+      );
 
       const signature1 = new URL(url1).searchParams.get('signature');
       const signature2 = new URL(url2).searchParams.get('signature');

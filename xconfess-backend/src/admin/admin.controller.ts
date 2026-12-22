@@ -72,6 +72,8 @@ import {
 import { SupportAccessReviewDto } from './dto/support-access-review.dto';
 import { ModerationAccessGrantGuard } from '../auth/guards/moderation-access-grant.guard';
 import { RequireModerationAccessGrant } from '../auth/guards/moderation-access-grant.decorator';
+import { MediaAttachmentReconciliationRepairDto } from './dto/media-attachment-reconciliation.dto';
+import { MediaAttachmentReconciliationService } from './services/media-attachment-reconciliation.service';
 
 export class CreateTemplateDto {
   @IsNotEmpty({ message: 'Name is required' })
@@ -160,6 +162,7 @@ export class AdminController {
     private readonly diagnosticsBundleService: DiagnosticsBundleService,
     private readonly rankingDriftService: RankingDriftService,
     private readonly crossDomainIntegrityService: CrossDomainIntegrityService,
+    private readonly mediaAttachmentReconciliationService: MediaAttachmentReconciliationService,
   ) {}
 
   // Reports
@@ -1099,5 +1102,25 @@ export class AdminController {
       limit: limit ? parseInt(limit, 10) : undefined,
       timeoutMs: timeoutMs ? parseInt(timeoutMs, 10) : undefined,
     });
+  }
+
+  @Get('media/attachments/reconciliation')
+  @RequireCapability(CAPABILITY_RUN_DIAGNOSTICS)
+  async getAttachmentReconciliationReport(@Query('limit') limit?: string) {
+    return this.mediaAttachmentReconciliationService.report(
+      limit ? Number.parseInt(limit, 10) : 50,
+    );
+  }
+
+  @Post('media/attachments/reconciliation/repair')
+  @UseGuards(StepUpGuard)
+  @RequireCapability(CAPABILITY_RUN_DIAGNOSTICS)
+  async repairAttachmentMetadata(
+    @Body() dto: MediaAttachmentReconciliationRepairDto,
+  ) {
+    return this.mediaAttachmentReconciliationService.repair(
+      dto.jobIds,
+      dto.dryRun ?? true,
+    );
   }
 }

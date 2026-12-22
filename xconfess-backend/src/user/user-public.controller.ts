@@ -1,4 +1,11 @@
-import { Body, Controller, Get, Headers, Post, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Req,
+} from '@nestjs/common';
 import type { Request } from 'express';
 import {
   ApiBody,
@@ -8,9 +15,10 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { RegisterDto } from '../auth/dto/register.dto';
-import { CryptoUtil } from '../common/crypto.util';
-import { UserResponse } from './dto/user-response.dto';
-import { User } from './entities/user.entity';
+import { VerifyRegistrationEmailDto } from '../auth/dto/verify-registration-email.dto';
+import { ResendRegistrationVerificationDto } from '../auth/dto/resend-registration-verification.dto';
+import { AppException } from '../common/errors/app-exception';
+import { ErrorCode } from '../common/errors/error-codes';
 import { UserService } from './user.service';
 
 @ApiTags('Users')
@@ -35,45 +43,70 @@ export class UserPublicController {
   }
 
   @Post('register')
+  @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({ summary: 'Create a new xConfess account' })
   @ApiBody({ type: RegisterDto })
   @ApiResponse({
-    status: 201,
-    description: 'Account created.',
+    status: 202,
+    description:
+      'If the address can be used, a verification email has been sent.',
   })
   async register(
     @Body() dto: RegisterDto,
     @Req() req: Request,
-  ): Promise<{ user: UserResponse }> {
+  ): Promise<{ message: string }> {
     // Set by RequestIdMiddleware; forwarded so registration failures are
     // traceable from the frontend x-request-id to backend logs (#1730).
     const requestId = (req as Request & { requestId?: string }).requestId;
-    const user = await this.userService.create(
-      dto.email,
-      dto.password,
-      dto.username,
-      requestId,
-    );
+    try {
+      await this.userService.create(
+        dto.email,
+        dto.password,
+        dto.username,
+        requestId,
+      );
+    } catch (error) {
+      const errorResponse =
+        error instanceof AppException ? error.getResponse() : null;
+      if (
+        error instanceof AppException &&
+        error.getStatus() === HttpStatus.CONFLICT &&
+        typeof errorResponse === 'object' &&
+        errorResponse !== null &&
+        'code' in errorResponse &&
+        typeof errorResponse.code === 'string' &&
+        errorResponse.code === ErrorCode.ALREADY_EXISTS
+      ) {
+        await this.userService.resendRegistrationVerification(dto.email);
+        return { message: this.registrationMessage };
+      }
+      throw error;
+    }
 
-    return { user: this.toUserResponse(user) };
+    return { message: this.registrationMessage };
   }
 
-  private toUserResponse(user: User): UserResponse {
-    return {
-      id: user.id,
-      username: user.username,
-      role: user.role,
-      is_active: user.is_active,
-      email: CryptoUtil.decrypt(user.emailEncrypted, user.emailIv, user.emailTag),
-      notificationPreferences: user.notificationPreferences || {},
-      privacy: {
-        isDiscoverable: user.isDiscoverable(),
-        canReceiveReplies: user.canReceiveReplies(),
-        showReactions: user.shouldShowReactions(),
-        dataProcessingConsent: user.hasDataProcessingConsent(),
-      },
-      createdAt: user.createdAt,
-      updatedAt: user.updatedAt,
-    };
+  @Post('verify-email')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Verify a new account email address' })
+  async verifyEmail(
+    @Body() dto: VerifyRegistrationEmailDto,
+  ): Promise<{ message: string }> {
+    return this.userService.verifyRegistrationEmail(dto.token);
   }
+
+  @Post('resend-verification')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Resend an account verification email without revealing account status',
+  })
+  async resendVerification(
+    @Body() dto: ResendRegistrationVerificationDto,
+  ): Promise<{ message: string }> {
+    return this.userService.resendRegistrationVerification(dto.email);
+  }
+
+  private readonly registrationMessage =
+    'If the address can be used, a verification email has been sent.';
 }

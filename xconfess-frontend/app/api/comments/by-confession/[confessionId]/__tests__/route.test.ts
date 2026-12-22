@@ -1,7 +1,7 @@
 import { GET } from "../route";
 
 const mockFetch = jest.fn();
-const originalNextPublicApiUrl = process.env.NEXT_PUBLIC_API_URL;
+const originalBackendApiUrl = process.env.BACKEND_API_URL;
 
 describe("GET /api/comments/by-confession/[confessionId]", () => {
   beforeEach(() => {
@@ -10,10 +10,10 @@ describe("GET /api/comments/by-confession/[confessionId]", () => {
   });
 
   afterEach(() => {
-    if (originalNextPublicApiUrl === undefined) {
-      delete process.env.NEXT_PUBLIC_API_URL;
+    if (originalBackendApiUrl === undefined) {
+      delete process.env.BACKEND_API_URL;
     } else {
-      process.env.NEXT_PUBLIC_API_URL = originalNextPublicApiUrl;
+      process.env.BACKEND_API_URL = originalBackendApiUrl;
     }
   });
 
@@ -98,7 +98,7 @@ describe("GET /api/comments/by-confession/[confessionId]", () => {
     const consoleError = jest
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
-    process.env.NEXT_PUBLIC_API_URL = "https://xconfess.vercel.app/api";
+    process.env.BACKEND_API_URL = "https://xconfess.vercel.app/api";
 
     try {
       const response = await GET(

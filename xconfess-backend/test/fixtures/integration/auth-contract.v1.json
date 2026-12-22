@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "auth-contract-v1",
+  "source": "synthetic",
+  "user": {
+    "emailLocalPart": "auth-contract",
+    "emailDomain": "example.test",
+    "usernamePrefix": "fixture-auth",
+    "password": "synthetic-auth-contract-password"
+  }
+}

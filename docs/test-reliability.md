@@ -25,7 +25,7 @@ their reference instant rather than reading the current wall clock.
 
 ## Flaky-test triage
 
-Do not permanently skip a flaky test without registering it in `.github/test-quarantine.json`. Each entry names the test, an owner, an expiry date, a tracking issue, a concise reason, and whether the suspected cause is a product or infrastructure failure. The CI validator rejects missing metadata, unregistered static skips, expired entries, and entries that no longer match a skipped test. Prefer repairing the cause and removing the registry entry; quarantine is temporary, not a replacement for a test.
+Do not permanently skip a flaky test without registering it in `.github/test-quarantine.json`. Each entry names the test, a GitHub username owner, a real `YYYY-MM-DD` expiry date, a tracking issue, a concise reason, and whether the suspected cause is a product or infrastructure failure. CI runs `node scripts/check-test-quarantine.js`; the validator rejects malformed metadata, unregistered static skips, dynamic skip names, expired entries, and entries that no longer match a skipped test. Prefer repairing the cause and removing the registry entry; quarantine is temporary, not a replacement for a test.
 
 Use the retained Playwright report to compare attempts. A repeatable failure in application behavior is classified as `product`; failures attributable to runner availability, browser installation, or external test infrastructure are classified as `infrastructure`. Leave ambiguous failures unquarantined until the cause is understood.
 

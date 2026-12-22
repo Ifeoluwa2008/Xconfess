@@ -106,6 +106,21 @@ export const envValidationSchema = Joi.object({
     .min(5)
     .max(1440)
     .default(30),
+  REGISTRATION_RETENTION_DAYS: Joi.number()
+    .integer()
+    .min(1)
+    .max(3650)
+    .default(30),
+  REGISTRATION_CLEANUP_BATCH_SIZE: Joi.number()
+    .integer()
+    .min(1)
+    .max(1000)
+    .default(100),
+  REGISTRATION_VERIFICATION_TOKEN_TTL_HOURS: Joi.number()
+    .integer()
+    .min(1)
+    .max(168)
+    .default(24),
 
   // ---- Auth ----
   JWT_SECRET: Joi.string().min(32).required().messages({
@@ -526,6 +541,7 @@ export const envValidationSchema = Joi.object({
   EXPORT_RETENTION_DAYS: Joi.number().min(1).default(7),
   EXPORT_AUDIT_CLEANUP_ACTIONS: Joi.string().valid('true', 'false').default('true'),
   EXPORT_CLEANUP_DRY_RUN: Joi.string().valid('true', 'false').default('false'),
+  EXPORT_CLEANUP_BATCH_SIZE: Joi.number().integer().min(1).max(1000).default(100),
 
   // â”€â”€ DLQ automatic replay (optional) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   DLQ_AUTO_REPLAY_ENABLED: Joi.string().valid('true', 'false').default('false'),
@@ -653,9 +669,9 @@ export const envValidationSchema = Joi.object({
     }),
   REQUEST_SIZE_LIMITS: Joi.string()
     .allow('')
-    .pattern(/^\s*\{.*\}\s*$/, {
-      name: 'requestSizeLimits',
-      description:
+    .pattern(/^\s*\{.*\}\s*$/, { name: 'requestSizeLimits' })
+    .messages({
+      'string.pattern.name':
         'REQUEST_SIZE_LIMITS must be a JSON object of budget name -> bytes.',
     })
     .optional(),

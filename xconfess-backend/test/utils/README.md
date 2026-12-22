@@ -2,6 +2,30 @@
 
 This directory contains utilities and factory helpers for creating reproducible test data, specifically designed to address the challenge of testing pending anchor and tip states in the Xconfess backend.
 
+## Isolated integration fixtures
+
+Database fixtures are versioned and use synthetic data only:
+
+- `test/fixtures/migrations/20261118.json` and `20261118.sql` define a
+  historical schema/data snapshot for the migration rehearsal. The rehearsal
+  starts its own disposable PostgreSQL container, applies and rolls back the
+  recorded migration sequence, checks preserved rows, and removes the
+  container in teardown. It does not seed or mutate a shared database.
+- `test/fixtures/integration/auth-contract.v1.json` supplies the synthetic
+  auth-contract user. `test/auth-contract.e2e-spec.ts` namespaces that user's
+  email and username by Jest worker and process, and removes only that fixture
+  record; it never truncates or deletes other contributors' test data.
+
+When adding a fixture, add a new versioned snapshot instead of editing data
+that an existing test may already be using. Keep schema setup and expected
+rows together, make cleanup target only resources created by the current
+suite, and do not use production credentials or user data.
+
+Run the auth integration suite from the repository root with
+`npm --prefix xconfess-backend run test:e2e -- --runTestsByPath test/auth-contract.e2e-spec.ts`.
+Run the schema migration rehearsal with
+`npm run migration:rehearsal --workspace=xconfess-backend` (Docker required).
+
 ## Deterministic scheduled and delayed jobs
 
 Use the fixtures in `test/deterministic/deterministic-fixtures.ts` when

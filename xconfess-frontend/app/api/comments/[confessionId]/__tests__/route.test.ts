@@ -1,7 +1,7 @@
 import { POST } from "../route";
 
 const mockFetch = jest.fn();
-const originalNextPublicApiUrl = process.env.NEXT_PUBLIC_API_URL;
+const originalBackendApiUrl = process.env.BACKEND_API_URL;
 
 // Mock crypto.subtle.digest for idempotency key generation
 const mockDigest = jest.fn().mockResolvedValue(
@@ -21,10 +21,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (originalNextPublicApiUrl === undefined) {
-    delete process.env.NEXT_PUBLIC_API_URL;
+  if (originalBackendApiUrl === undefined) {
+    delete process.env.BACKEND_API_URL;
   } else {
-    process.env.NEXT_PUBLIC_API_URL = originalNextPublicApiUrl;
+    process.env.BACKEND_API_URL = originalBackendApiUrl;
   }
 });
 
@@ -132,7 +132,7 @@ describe("POST /api/comments/[confessionId]", () => {
   });
 
   it("rejects a self-referential Vercel backend URL before posting", async () => {
-    process.env.NEXT_PUBLIC_API_URL = "https://xconfess.vercel.app/api";
+    process.env.BACKEND_API_URL = "https://xconfess.vercel.app/api";
 
     const request = new Request("https://xconfess.vercel.app/api/comments/c1", {
       method: "POST",

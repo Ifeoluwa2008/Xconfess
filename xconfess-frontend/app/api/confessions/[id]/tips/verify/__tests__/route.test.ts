@@ -3,13 +3,9 @@
  *
  * Note: this repo's global jest.setup.ts touches `window`, so all route
  * tests here run under jsdom rather than node — even though this handler
- * only ever executes server-side in production. Because jsdom always
- * defines `window`, `getApiBaseUrl()` resolves via its client-side branch
- * (NEXT_PUBLIC_API_URL) in this test, not the server branch (BACKEND_API_URL)
- * it uses in production. That's a test-environment artifact, not something
- * this test is trying to verify — what matters here is that the route
- * forwards the confession id, method, and body correctly, and passes every
- * backend response state through unmodified.
+ * only ever executes server-side in production. The proxy uses server-only
+ * configuration in both tests and production. This suite verifies forwarding
+ * and backend response behavior.
  *
  * Route-handler tests for POST /api/confessions/[id]/tips/verify (issue #1687).
  *
@@ -19,7 +15,6 @@
  * (verified / duplicate / pending / stale / failed / conflict) unmodified,
  * plus the backend-unreachable fallback.
  */
-process.env.NEXT_PUBLIC_API_URL = "http://localhost:3001/api";
 process.env.BACKEND_API_URL = "http://localhost:5000";
 
 import { POST } from "../route";
@@ -67,8 +62,7 @@ describe("POST /api/confessions/[id]/tips/verify", () => {
 
     expect(global.fetch).toHaveBeenCalledTimes(1);
     const [calledUrl, calledOptions] = (global.fetch as jest.Mock).mock.calls[0];
-    // Path, method, and body are what this test verifies (see file header
-    // for why the resolved host itself isn't asserted against BACKEND_API_URL).
+    // Path, method, and body are the contract under test here.
     expect(calledUrl).toContain(`/confessions/${confessionId}/tips/verify`);
     expect(calledOptions.method).toBe("POST");
     expect(JSON.parse(calledOptions.body)).toEqual({ txId });

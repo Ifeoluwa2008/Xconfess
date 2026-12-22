@@ -865,6 +865,13 @@ export class EmailService implements OnModuleInit {
     };
   }
 
+  private getSmtpTimeout(key: string, fallback: number): number {
+    const configured = Number(this.configService.get<number>(key, fallback));
+    return Number.isFinite(configured)
+      ? Math.min(30000, Math.max(500, configured))
+      : fallback;
+  }
+
   private initEtherealFallback(): void {
     nodemailer.createTestAccount().then((account) => {
       this.primary = {
@@ -881,12 +888,6 @@ export class EmailService implements OnModuleInit {
         }),
       };
 
-      private getSmtpTimeout(key: string, fallback: number): number {
-        const configured = Number(this.configService.get<number>(key, fallback));
-        return Number.isFinite(configured)
-          ? Math.min(30000, Math.max(500, configured))
-          : fallback;
-      }
       this.logger.log(
         'Ethereal test account ready. Preview at https://ethereal.email',
       );
@@ -1348,6 +1349,29 @@ export class EmailService implements OnModuleInit {
         code: 'template_active_version_missing',
       });
     }
+  }
+
+  async sendRegistrationVerificationEmail(
+    email: string,
+    token: string,
+    username: string,
+  ): Promise<void> {
+    const ttlHours = this.configService.get<number>(
+      'REGISTRATION_VERIFICATION_TOKEN_TTL_HOURS',
+      24,
+    );
+    const verificationUrl = `${this.configService.get<string>(
+      'app.frontendUrl',
+      'http://localhost:3000',
+    )}/verify-email?token=${encodeURIComponent(token)}`;
+
+    await this.sendEmail(
+      email,
+      'Verify your XConfess account',
+      `<h2>Hello ${username},</h2><p>Confirm your email address to activate your account.</p><p><a href="${verificationUrl}">Verify email address</a></p><p>This link expires in ${ttlHours} hours. If you did not create an account, you can ignore this message.</p>`,
+      `Hello ${username},\n\nVerify your email address to activate your XConfess account:\n${verificationUrl}\n\nThis link expires in ${ttlHours} hours. If you did not create an account, you can ignore this message.`,
+      'email_registration_verification',
+    );
   }
 
   async sendReactionNotification(

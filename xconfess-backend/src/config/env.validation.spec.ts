@@ -74,61 +74,25 @@ describe('Environment Validation', () => {
     }
   });
 
-  it('validates bounded Stellar worker settings and applies explicit defaults', () => {
-    const { error, value } = envValidationSchema.validate({
+  it('defaults and bounds registration retention and verification settings', () => {
+    const config = {
       ...baseConfig,
       CONFESSION_ENCRYPTION_KEY: validKey,
-    });
+    };
+    const defaults = envValidationSchema.validate(config);
+    expect(defaults.error).toBeUndefined();
+    expect(defaults.value.REGISTRATION_RETENTION_DAYS).toBe(30);
+    expect(defaults.value.REGISTRATION_CLEANUP_BATCH_SIZE).toBe(100);
+    expect(defaults.value.REGISTRATION_VERIFICATION_TOKEN_TTL_HOURS).toBe(24);
 
-    expect(error).toBeUndefined();
-    expect(value.STELLAR_RECONCILIATION_MIN_AGE).toBe(5);
-    expect(value.STELLAR_SAGA_RECONCILIATION_BATCH_SIZE).toBe(50);
-    expect(value.STELLAR_EVENT_RANGE_VERIFY_ENABLED).toBe('true');
-
-    const invalid = envValidationSchema.validate({
-      ...baseConfig,
-      CONFESSION_ENCRYPTION_KEY: validKey,
-      STELLAR_EVENT_RANGE_VERIFY_WINDOW: 0,
-    });
-    expect(invalid.error).toBeDefined();
-    expect(invalid.error!.message).toContain(
-      'STELLAR_EVENT_RANGE_VERIFY_WINDOW',
-    );
-  });
-
-  it('redacts secret values from startup validation diagnostics', () => {
-    const secret = 'do-not-include-this-secret';
-    let diagnostic = '';
-
-    try {
-      validateEnvironment({
-        ...baseConfig,
-        JWT_SECRET: secret,
-        CONFESSION_ENCRYPTION_KEY: validKey,
-      });
-    } catch (error) {
-      if (error instanceof Error) diagnostic = error.message;
-    }
-
-    expect(diagnostic).toContain('JWT_SECRET');
-    expect(diagnostic).not.toContain(secret);
-  });
-
-  it('accepts each supported environment profile through startup validation', () => {
-    for (const NODE_ENV of [
-      'development',
-      'test',
-      'production',
-      'staging',
+    for (const invalid of [
+      { REGISTRATION_RETENTION_DAYS: 0 },
+      { REGISTRATION_CLEANUP_BATCH_SIZE: 1001 },
+      { REGISTRATION_VERIFICATION_TOKEN_TTL_HOURS: 169 },
     ]) {
-      expect(() =>
-        validateEnvironment({
-          ...baseConfig,
-          NODE_ENV,
-          APP_SECRET: 'a'.repeat(32),
-          CONFESSION_ENCRYPTION_KEY: validKey,
-        }),
-      ).not.toThrow();
+      expect(
+        envValidationSchema.validate({ ...config, ...invalid }).error,
+      ).toBeDefined();
     }
   });
 

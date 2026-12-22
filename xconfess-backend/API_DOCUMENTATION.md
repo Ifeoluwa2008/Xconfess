@@ -304,6 +304,7 @@ The following list matches active `@Controller(...)` + method decorators.
 | GET | `/api/confessions` |
 | GET | `/api/confessions/search` |
 | GET | `/api/confessions/search/fulltext` |
+| GET | `/api/confessions/search/discovery/facets` |
 | GET | `/api/confessions/trending/top` |
 | GET | `/api/confessions/tags` |
 | GET | `/api/confessions/tags/:tag` |
@@ -394,18 +395,20 @@ The following list matches active `@Controller(...)` + method decorators.
 | GET | `/api/confessions/:id/tips` |
 | GET | `/api/confessions/:id/tips/stats` |
 | POST | `/api/confessions/:id/tips/verify` |
+| GET | `/api/data-export/preview` |
+| POST | `/api/data-export/request` |
+| GET | `/api/data-export/history` |
+| GET | `/api/data-export/:id/status` |
+| POST | `/api/data-export/:id/redownload` |
+| POST | `/api/data-export/:id/cancel` |
 | GET | `/api/data-export/download/:id` |
 
-### Public profile share links
-
-Authenticated users can create a share link with `POST /api/users/me/profile-share-links`.
-The response contains a one-time opaque token, a link identifier, and an expiration
-timestamp; the token is not stored in plaintext and expires after 30 days. Keep the
-token secret and send it as the `X-Profile-Share-Token` header when requesting
-`GET /api/users/shared-profile` (do not put it in a URL). The public response
-contains only the profile username. A link can be revoked immediately with
-`DELETE /api/users/me/profile-share-links/:shareId`; only its owner can revoke it.
-Private or inactive profiles cannot create or resolve share links.
+`GET /api/data-export/preview` requires the user's JWT and returns only
+per-section counts plus an approximate size; it does not create an export job.
+Chunked download bootstrap responses include versioned schema metadata,
+per-chunk SHA-256 checksums, and manifest-bound expiring URLs. See the [data
+export retention contract](../docs/data-export-retention.md) for resume and
+integrity behavior.
 
 ### Moderation policy impact approval
 

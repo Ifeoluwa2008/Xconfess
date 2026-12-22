@@ -10,7 +10,7 @@ import { TopicInclusionRulesPanel } from "@/app/components/analytics/TopicInclus
 import ErrorState from "@/app/components/common/ErrorState";
 import { useDebounce } from "@/app/lib/hooks/useDebounce";
 import { useSearch } from "@/app/lib/hooks/useSearch";
-import { Card } from "@/app/components/ui/card";
+import { useSearchRecoveryTopics } from "@/app/lib/hooks/useSearchRecoveryTopics";
 import { Button } from "@/app/components/ui/button";
 import { DEFAULT_FILTERS, type SearchFilters } from "@/app/lib/types/search";
 import type { FilterChipKey } from "@/app/components/search/FilterChips";
@@ -118,6 +118,11 @@ export default function SearchPage() {
   const isEmpty = hasSearched && !isLoading && results.length === 0;
   const hasActiveFilterValues = hasActiveFilters(filters);
   const fatalError = Boolean(error && results.length === 0 && !isLoading);
+  const {
+    topics: recoveryTopics,
+    error: recoveryTopicsError,
+    retry: retryRecoveryTopics,
+  } = useSearchRecoveryTopics(isEmpty && !fatalError);
   const effectiveStatusMeta = error && results.length > 0
     ? { partial: false, degraded: true, message: error, warnings: [], searchType: "error" }
     : statusMeta;
@@ -223,11 +228,6 @@ export default function SearchPage() {
                     {isLoading ? "Searching..." : `${total} result${total === 1 ? "" : "s"}`}
                   </p>
                 )}
-                {isEmpty && (
-                  <Card className="border-zinc-800 bg-zinc-900 p-6 text-sm text-zinc-400">
-                    No confessions matched your search.
-                  </Card>
-                )}
                 <SearchResults
                   results={results}
                   query={query}
@@ -244,6 +244,9 @@ export default function SearchPage() {
                   hasActiveFilters={hasActiveFilterValues}
                   onClearFilters={handleResetFilters}
                   onUseSuggestion={handleSuggestion}
+                  recoveryTopics={recoveryTopics}
+                  recoveryTopicsError={recoveryTopicsError}
+                  onRetryRecoveryTopics={retryRecoveryTopics}
                 />
               </>
             )}

@@ -189,6 +189,10 @@ export class EncryptionService {
     return keyVersion === this.currentVersion;
   }
 
+  getCurrentKeyVersion(): string {
+    return this.currentVersion;
+  }
+
   // ─── Private helpers ────────────────────────────────────────────────────────
 
   /**

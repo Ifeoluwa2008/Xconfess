@@ -37,6 +37,10 @@ jest.mock("../client", () => {
         const res = await mockedApiClient.post("/api/data-export/request");
         return res.data;
       },
+      previewExport: async () => {
+        const res = await mockedApiClient.get("/api/data-export/preview");
+        return res.data;
+      },
       redownload: async (requestId: string) => {
         const res = await mockedApiClient.post(`/api/data-export/${requestId}/redownload`);
         return res.data;
@@ -77,6 +81,21 @@ describe("dataExportApi — proxy routing", () => {
       expect(mockApiClient.post).toHaveBeenCalledWith("/api/data-export/request");
       const [url] = (mockApiClient.post as jest.Mock).mock.calls[0];
       expect(url).not.toMatch(/localhost:5000|localhost:3001/);
+    });
+  });
+
+  describe("previewExport", () => {
+    it("calls the authenticated preview proxy without requesting an export", async () => {
+      (mockApiClient.get as jest.Mock).mockResolvedValueOnce({
+        data: { sections: {}, estimatedRecordCount: 0 },
+      });
+
+      await dataExportApi.previewExport();
+
+      expect(mockApiClient.get).toHaveBeenCalledWith(
+        "/api/data-export/preview",
+      );
+      expect(mockApiClient.post).not.toHaveBeenCalled();
     });
   });
 

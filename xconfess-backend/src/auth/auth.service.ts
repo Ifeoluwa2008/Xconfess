@@ -249,6 +249,13 @@ export class AuthService {
   ): Promise<UserResponse | null> {
     const user = await this.userService.findByEmail(email);
     if (user && (await bcrypt.compare(password, user.password))) {
+      if (user.emailVerified === false) {
+        throw new AppException(
+          'Invalid credentials',
+          ErrorCode.AUTH_INVALID_CREDENTIALS,
+          HttpStatus.UNAUTHORIZED,
+        );
+      }
       if (!user.is_active) {
         throw new AppException(
           'Account is deactivated. Please reactivate your account to continue.',

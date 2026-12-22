@@ -11,8 +11,8 @@ import {
   HttpStatus,
   Optional,
 } from '@nestjs/common';
-import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
+import { InjectRepository } from '@nestjs/typeorm';
+import { MoreThan, Repository } from 'typeorm';
 import { User, UserRole } from './entities/user.entity';
 import { UserProfileShareLink } from './entities/user-profile-share-link.entity';
 import * as bcrypt from 'bcryptjs';
@@ -145,6 +145,11 @@ export class UserService {
 
     try {
       const hashedPassword = await bcrypt.hash(password, 10);
+      const verificationToken = crypto.randomBytes(32).toString('hex');
+      const verificationTokenTtlHours = this.configService.get<number>(
+        'REGISTRATION_VERIFICATION_TOKEN_TTL_HOURS',
+        24,
+      );
 
       const { encrypted, iv, tag } = CryptoUtil.encrypt(normalizedEmail);
       const emailHash = CryptoUtil.hash(normalizedEmail);
@@ -156,6 +161,14 @@ export class UserService {
         emailHash,
         password: hashedPassword,
         username,
+        emailVerified: false,
+        registrationVerificationTokenHash: crypto
+          .createHash('sha256')
+          .update(verificationToken)
+          .digest('hex'),
+        registrationVerificationTokenExpiresAt: new Date(
+          Date.now() + verificationTokenTtlHours * 60 * 60 * 1000,
+        ),
       });
 
       const savedUser = await this.userRepository.save(user);
@@ -176,16 +189,16 @@ export class UserService {
         );
 
       try {
-        await this.emailService.sendWelcomeEmail(
+        await this.emailService.sendRegistrationVerificationEmail(
           normalizedEmail,
+          verificationToken,
           savedUser.username,
         );
       } catch (err) {
-        // Ignore email sending failures as they shouldn't block user creation.
-        // Reference the new user by id — never log the email address.
+        // The persisted token can be reissued through the generic resend route.
         this.logger.warn(
-          `Failed to send welcome email for user ${savedUser.id}${trace}: ${
-            err instanceof Error ? err.message : err
+          `Failed to send registration verification email for user ${savedUser.id}${trace}: ${
+            err instanceof Error ? err.name : 'Unknown error'
           }`,
         );
       }
@@ -212,6 +225,98 @@ export class UserService {
       );
       throw new InternalServerErrorException('Failed to create user');
     }
+  }
+
+  async verifyRegistrationEmail(token: string): Promise<{ message: string }> {
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const now = new Date();
+    const user = await this.userRepository.findOne({
+      where: {
+        registrationVerificationTokenHash: tokenHash,
+        registrationVerificationTokenExpiresAt: MoreThan(now),
+        emailVerified: false,
+      },
+    });
+
+    if (!user) {
+      throw new BadRequestException('Invalid or expired verification token');
+    }
+
+    const result = await this.userRepository.update(
+      {
+        id: user.id,
+        emailVerified: false,
+        registrationVerificationTokenHash: tokenHash,
+        registrationVerificationTokenExpiresAt: MoreThan(now),
+      },
+      {
+        emailVerified: true,
+        registrationVerificationTokenHash: null,
+        registrationVerificationTokenExpiresAt: null,
+      },
+    );
+
+    if (!result.affected) {
+      throw new BadRequestException('Invalid or expired verification token');
+    }
+
+    try {
+      await this.emailService.sendWelcomeEmail(user.getEmail(), user.username);
+    } catch (error) {
+      this.logger.warn(
+        `Failed to send welcome email for verified user ${user.id}: ${
+          error instanceof Error ? error.name : 'Unknown error'
+        }`,
+      );
+    }
+
+    return { message: 'Email address verified. You can now sign in.' };
+  }
+
+  async resendRegistrationVerification(
+    email: string,
+  ): Promise<{ message: string }> {
+    const message =
+      'If the address can be used, a verification email has been sent.';
+    const user = await this.findByEmail(email);
+    if (!user || user.emailVerified) {
+      return { message };
+    }
+
+    const token = crypto.randomBytes(32).toString('hex');
+    const ttlHours = this.configService.get<number>(
+      'REGISTRATION_VERIFICATION_TOKEN_TTL_HOURS',
+      24,
+    );
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const expiresAt = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
+    const result = await this.userRepository.update(
+      { id: user.id, emailVerified: false },
+      {
+        registrationVerificationTokenHash: tokenHash,
+        registrationVerificationTokenExpiresAt: expiresAt,
+      },
+    );
+
+    if (!result.affected) {
+      return { message };
+    }
+
+    try {
+      await this.emailService.sendRegistrationVerificationEmail(
+        user.getEmail(),
+        token,
+        user.username,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Failed to resend registration verification email for user ${user.id}: ${
+          error instanceof Error ? error.name : 'Unknown error'
+        }`,
+      );
+    }
+
+    return { message };
   }
 
   // =========================

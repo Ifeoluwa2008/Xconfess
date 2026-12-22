@@ -30,8 +30,7 @@ jest.mock("@/app/lib/config", () => ({
   getApiBaseUrl: () => "",
 }));
 
-import { AppError } from "@/app/lib/utils/errorHandler";
-import { authApi, getAuthFieldError } from "../authService";
+import { authApi } from "../authService";
 
 describe("authApi.register — proxy routing", () => {
   let fetchSpy: jest.SpyInstance;
@@ -47,12 +46,18 @@ describe("authApi.register — proxy routing", () => {
   it("POSTs to /api/users/register, not directly to the backend", async () => {
     fetchSpy.mockResolvedValueOnce(
       new Response(
-        JSON.stringify({ id: "u-1", email: "a@b.com", username: "alice" }),
+        JSON.stringify({
+          message: "If the address can be used, a verification email has been sent.",
+        }),
         { status: 200 },
       ),
     );
 
-    await authApi.register({ email: "a@b.com", password: "pass", username: "alice" });
+    await expect(
+      authApi.register({ email: "a@b.com", password: "pass", username: "alice" }),
+    ).resolves.toEqual({
+      message: "If the address can be used, a verification email has been sent.",
+    });
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const calledUrl = fetchSpy.mock.calls[0][0] as string;
@@ -67,34 +72,23 @@ describe("authApi.register — proxy routing", () => {
     });
   });
 
-  it("throws on non-ok response", async () => {
+  it("does not turn a duplicate-address privacy response into a field error", async () => {
     fetchSpy.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
-          message: "An account with this email already exists.",
-          code: "ALREADY_EXISTS",
-          details: { field: "email" },
+          message: "If the address can be used, a verification email has been sent.",
         }),
-        { status: 409 },
+        { status: 200 },
       ),
     );
 
-    let thrown: unknown;
-    try {
-      await authApi.register({
+    await expect(
+      authApi.register({
         email: "dup@b.com",
         password: "pass",
         username: "bob",
-      });
-    } catch (error) {
-      thrown = error;
-    }
-
-    expect(thrown).toBeInstanceOf(AppError);
-    expect((thrown as AppError).message).toBe(
-      "An account with this email already exists.",
-    );
-    expect(getAuthFieldError(thrown)).toBe("email");
+      }),
+    ).resolves.toMatchObject({ message: expect.any(String) });
   });
 
   it("throws on network failure", async () => {

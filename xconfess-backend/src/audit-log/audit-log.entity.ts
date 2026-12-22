@@ -36,6 +36,7 @@ export enum AuditActionType {
   NOTIFICATION_DLQ_REPLAY = 'notification_dlq_replay',
   NOTIFICATION_DLQ_CLEANUP = 'notification_dlq_cleanup',
   EXPORT_RETENTION_CLEANUP = 'export_retention_cleanup',
+  USER_REGISTRATION_RETENTION_CLEANUP = 'user_registration_retention_cleanup',
 
   // Moderation
   MODERATION_ESCALATION = 'moderation_escalation',

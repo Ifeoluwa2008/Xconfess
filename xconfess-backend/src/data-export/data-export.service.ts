@@ -4,6 +4,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  GoneException,
   NotFoundException,
   Optional,
   ServiceUnavailableException,
@@ -19,6 +20,7 @@ import {
   In,
   LessThan,
 } from 'typeorm';
+import type { EntityManager } from 'typeorm';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { ExportRequest } from './entities/export-request.entity';
@@ -27,6 +29,14 @@ import { User } from '../user/entities/user.entity';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import { EXPORT_QUEUE_NAME } from './data-export.constants';
 import { CorrelationContext } from '../common/correlation/correlation.context';
+import { runWithCancellation, throwIfCancelled } from '../common/cancellation/cancellation';
+import {
+  assertSupportedExportSchemaVersion,
+  EXPORT_GENERATION_VERSION,
+  EXPORT_SCHEMA_VERSION,
+  ExportChunkDescriptor,
+  getChunkManifestChecksum,
+} from './data-export.constants';
 
 export type ExportHistoryStatus =
   | 'PENDING'
@@ -67,6 +77,25 @@ export interface ExportJobStatus {
   progress: ExportProgress;
 }
 
+export interface ExportPreview {
+  previewedAt: Date;
+  sections: Record<string, number>;
+  estimatedRecordCount: number;
+  estimatedSizeBytes: number;
+  notice: string;
+}
+
+export interface ChunkDownloadManifest {
+  schemaVersion: string;
+  generationVersion: string;
+  chunkCount: number;
+  totalSize: string;
+  checksum: string;
+  manifestChecksum: string;
+  expiresAt: number;
+  chunks: Array<ExportChunkDescriptor & { downloadUrl: string }>;
+}
+
 @Injectable()
 export class DataExportService {
   constructor(
@@ -81,16 +110,80 @@ export class DataExportService {
     @Optional() private readonly auditLogService?: AuditLogService,
   ) {}
 
-  async requestExport(userId: string) {
+  async previewExport(userId: string): Promise<ExportPreview> {
+    await this.assertUserCanExport(userId);
+
+    const queryRunner =
+      this.exportRepository.manager.connection.createQueryRunner('master');
+    await queryRunner.connect();
     try {
-      await this.assertUserCanExport(userId);
-    } catch (error) {
-      await this.cancelExportForPrivacyChange(
-        requestId,
-        error instanceof NotFoundException ? 'account_deleted' : 'consent_withdrawn',
+      const manager = queryRunner.manager;
+      const sections = {
+        confessions: await manager
+          .getRepository('AnonymousConfession')
+          .createQueryBuilder('confession')
+          .leftJoin('confession.anonymousUser', 'anonymousUser')
+          .leftJoin('anonymousUser.userLinks', 'userLinks')
+          .where('userLinks.userId = :userId', { userId })
+          .getCount(),
+        comments: await manager
+          .getRepository('Comment')
+          .createQueryBuilder('comment')
+          .leftJoin('comment.anonymousUser', 'anonymousUser')
+          .leftJoin('anonymousUser.userLinks', 'userLinks')
+          .where('userLinks.userId = :userId', { userId })
+          .getCount(),
+        messages: await manager
+          .getRepository('Message')
+          .createQueryBuilder('message')
+          .leftJoin('message.sender', 'sender')
+          .leftJoin('sender.userLinks', 'userLinks')
+          .where('userLinks.userId = :userId', { userId })
+          .getCount(),
+        tips: await manager
+          .getRepository('Tip')
+          .createQueryBuilder('tip')
+          .leftJoin('tip.confession', 'confession')
+          .leftJoin('confession.anonymousUser', 'anonymousUser')
+          .leftJoin('anonymousUser.userLinks', 'userLinks')
+          .where('userLinks.userId = :userId', { userId })
+          .getCount(),
+        reports: await manager
+          .getRepository('Report')
+          .createQueryBuilder('report')
+          .leftJoin('report.anonymousReporter', 'anonymousReporter')
+          .leftJoin('anonymousReporter.userLinks', 'userLinks')
+          .where('report.reporterId = :userId OR userLinks.userId = :userId', {
+            userId,
+          })
+          .getCount(),
+        moderationLogs: await manager
+          .getRepository('ModerationLog')
+          .createQueryBuilder('log')
+          .where('log.userId = :userId', { userId })
+          .getCount(),
+        reactions: 0,
+      };
+      const estimatedRecordCount = Object.values(sections).reduce(
+        (total, count) => total + count,
+        0,
       );
-      throw error;
+
+      return {
+        previewedAt: new Date(),
+        sections,
+        estimatedRecordCount,
+        estimatedSizeBytes: estimatedRecordCount * 1024,
+        notice:
+          'This metadata-only estimate is approximate. Export eligibility and contents can change before generation.',
+      };
+    } finally {
+      await queryRunner.release();
     }
+  }
+
+  async requestExport(userId: string) {
+    await this.assertUserCanExport(userId);
 
     if (this.configService.get<string>('ENABLE_BACKGROUND_JOBS') !== 'true') {
       this.auditLogService?.logExportLifecycleEvent({
@@ -185,7 +278,10 @@ export class DataExportService {
    * Called by the processor as soon as it picks up the job.
    * Transitions status to PROCESSING and stamps processingAt.
    */
-  async markExportProcessing(requestId: string): Promise<boolean> {
+  async markExportProcessing(
+    requestId: string,
+    privacySnapshotVersion?: string,
+  ): Promise<boolean> {
     const now = new Date();
     const staleProcessingBefore = new Date(now.getTime() - 30 * 60 * 1000);
     const result = await this.exportRepository.update(
@@ -197,7 +293,11 @@ export class DataExportService {
           processingAt: LessThan(staleProcessingBefore),
         },
       ],
-      { status: 'PROCESSING', processingAt: now },
+      {
+        status: 'PROCESSING',
+        processingAt: now,
+        ...(privacySnapshotVersion ? { privacySnapshotVersion } : {}),
+      },
     );
     return (result.affected ?? 0) > 0;
   }
@@ -231,14 +331,22 @@ export class DataExportService {
     requestId: string,
     userId: string,
     chunkIndex?: number,
+    manifestChecksum?: string,
+    expiresAt?: number,
   ): Promise<string> {
+    if (chunkIndex !== undefined && !manifestChecksum) {
+      throw new BadRequestException(
+        'Chunk download URLs must be bound to an export manifest.',
+      );
+    }
+
     await this.assertCanDeliverExport(requestId, userId);
 
     const ttlMs = this.configService.get<number>(
       'app.exportDownloadTtlMs',
       24 * 60 * 60 * 1000,
     );
-    const expires = Date.now() + ttlMs;
+    const expires = expiresAt ?? Date.now() + ttlMs;
     const secret = this.configService.get<string>('app.appSecret', '');
 
     // For single-file downloads generate and persist a one-time nonce so the
@@ -254,7 +362,7 @@ export class DataExportService {
 
     const dataToSign =
       chunkIndex !== undefined
-        ? `${requestId}:${userId}:${chunkIndex}:${expires}`
+        ? `${requestId}:${userId}:${chunkIndex}:${expires}:${manifestChecksum}`
         : `${requestId}:${userId}:${expires}:${token}`;
 
     const signature = crypto
@@ -277,7 +385,10 @@ export class DataExportService {
       })
       .catch(() => undefined);
 
-    const chunkParam = chunkIndex !== undefined ? `&chunk=${chunkIndex}` : '';
+    const chunkParam =
+      chunkIndex !== undefined
+        ? `&chunk=${chunkIndex}&manifestChecksum=${manifestChecksum}`
+        : '';
     const tokenParam = token !== undefined ? `&token=${token}` : '';
     return `${baseUrl}/api/data-export/download/${requestId}?userId=${userId}&expires=${expires}&signature=${signature}${chunkParam}${tokenParam}`;
   }
@@ -446,6 +557,9 @@ export class DataExportService {
         'chunkCount',
         'totalSize',
         'combinedChecksum',
+        'manifestChecksum',
+        'schemaVersion',
+        'generationVersion',
       ],
     });
 
@@ -465,20 +579,265 @@ export class DataExportService {
     return exportRecord;
   }
 
-  async getExportChunk(requestId: string, userId: string, chunkIndex: number) {
+  async getChunkDownloadManifest(
+    requestId: string,
+    userId: string,
+  ): Promise<ChunkDownloadManifest> {
     await this.assertCanDeliverExport(requestId, userId);
-    // First verify ownership of the request
     const request = await this.exportRepository.findOne({
       where: { id: requestId, userId },
+      select: [
+        'id',
+        'status',
+        'isChunked',
+        'chunkCount',
+        'totalSize',
+        'combinedChecksum',
+        'manifestChecksum',
+        'schemaVersion',
+        'generationVersion',
+        'createdAt',
+      ],
     });
 
     if (!request || request.status !== 'READY' || !request.isChunked) {
       throw new NotFoundException('Export request not found or unauthorized');
     }
 
-    return this.chunkRepository.findOne({
+    const schemaVersion = request.schemaVersion ?? '1.0';
+    const generationVersion = request.generationVersion ?? 'legacy';
+    try {
+      assertSupportedExportSchemaVersion(schemaVersion);
+    } catch (error) {
+      throw new GoneException(
+        error instanceof Error ? error.message : 'Unsupported export version.',
+      );
+    }
+
+    const storedChunks = await this.chunkRepository.find({
+      where: { exportRequestId: requestId },
+      order: { chunkIndex: 'ASC' },
+      select: ['chunkIndex', 'chunkSize', 'checksum'],
+    });
+    const chunks: ExportChunkDescriptor[] = storedChunks.map((chunk) => ({
+      index: chunk.chunkIndex,
+      size: chunk.chunkSize,
+      checksum: chunk.checksum,
+    }));
+
+    const combinedHash = crypto.createHash('sha256');
+    let totalSize = 0;
+    let chunkDataIsValid = storedChunks.length === request.chunkCount;
+    for (let index = 0; index < storedChunks.length; index += 1) {
+      const metadata = storedChunks[index];
+      if (metadata.chunkIndex !== index) {
+        chunkDataIsValid = false;
+        break;
+      }
+      const chunk = await this.chunkRepository.findOne({
+        where: { exportRequestId: requestId, chunkIndex: index },
+      });
+      if (!chunk || chunk.chunkSize !== metadata.chunkSize) {
+        chunkDataIsValid = false;
+        break;
+      }
+      const actualChecksum = crypto
+        .createHash('sha256')
+        .update(chunk.fileData)
+        .digest('hex');
+      if (
+        chunk.fileData.length !== metadata.chunkSize ||
+        !this.secureCompare(metadata.checksum, actualChecksum)
+      ) {
+        chunkDataIsValid = false;
+        break;
+      }
+      totalSize += chunk.fileData.length;
+      combinedHash.update(chunk.fileData);
+    }
+    const calculatedCombinedChecksum = combinedHash.digest('hex');
+    if (
+      !chunkDataIsValid ||
+      String(totalSize) !== String(request.totalSize) ||
+      !request.combinedChecksum ||
+      !this.secureCompare(
+        request.combinedChecksum,
+        calculatedCombinedChecksum,
+      )
+    ) {
+      await this.invalidateCorruptExport(requestId);
+      throw new GoneException('Export integrity check failed; request a new export.');
+    }
+
+    const calculatedManifestChecksum = getChunkManifestChecksum({
+      requestId,
+      schemaVersion,
+      generationVersion,
+      chunkCount: request.chunkCount,
+      totalSize: String(request.totalSize),
+      checksum: request.combinedChecksum,
+      chunks,
+    });
+    if (
+      request.manifestChecksum &&
+      !this.secureCompare(
+        request.manifestChecksum,
+        calculatedManifestChecksum,
+      )
+    ) {
+      await this.invalidateCorruptExport(requestId);
+      throw new GoneException('Export manifest integrity check failed; request a new export.');
+    }
+
+    if (!request.manifestChecksum) {
+      await this.exportRepository.update(
+        { id: requestId, status: 'READY', manifestChecksum: IsNull() },
+        {
+          schemaVersion,
+          generationVersion,
+          manifestChecksum: calculatedManifestChecksum,
+        },
+      );
+    }
+
+    const ttlMs = this.configService.get<number>(
+      'app.exportDownloadTtlMs',
+      24 * 60 * 60 * 1000,
+    );
+    const expiresAt = this.getExpiryTimestamp(request.createdAt);
+    const urlExpiresAt = Math.min(Date.now() + ttlMs, expiresAt);
+    if (urlExpiresAt <= Date.now()) {
+      throw new GoneException('Export download window has expired.');
+    }
+
+    return {
+      schemaVersion,
+      generationVersion,
+      chunkCount: request.chunkCount,
+      totalSize: String(request.totalSize),
+      checksum: request.combinedChecksum,
+      manifestChecksum: calculatedManifestChecksum,
+      expiresAt: urlExpiresAt,
+      chunks: await Promise.all(
+        chunks.map(async (chunk) => ({
+          ...chunk,
+          downloadUrl: await this.generateSignedDownloadUrl(
+            requestId,
+            userId,
+            chunk.index,
+            calculatedManifestChecksum,
+            urlExpiresAt,
+          ),
+        })),
+      ),
+    };
+  }
+
+  async getExportChunk(
+    requestId: string,
+    userId: string,
+    chunkIndex: number,
+    manifestChecksum?: string,
+  ) {
+    await this.assertCanDeliverExport(requestId, userId);
+    const request = await this.exportRepository.findOne({
+      where: { id: requestId, userId },
+      select: [
+        'id',
+        'status',
+        'isChunked',
+        'chunkCount',
+        'totalSize',
+        'combinedChecksum',
+        'manifestChecksum',
+        'schemaVersion',
+        'generationVersion',
+      ],
+    });
+
+    if (!request || request.status !== 'READY' || !request.isChunked) {
+      throw new NotFoundException('Export request not found or unauthorized');
+    }
+    if (
+      !Number.isInteger(chunkIndex) ||
+      chunkIndex < 0 ||
+      chunkIndex >= request.chunkCount ||
+      !manifestChecksum ||
+      !request.manifestChecksum ||
+      !this.secureCompare(request.manifestChecksum, manifestChecksum)
+    ) {
+      throw new NotFoundException('Export chunk manifest is invalid.');
+    }
+
+    const metadata = await this.chunkRepository.find({
+      where: { exportRequestId: requestId },
+      order: { chunkIndex: 'ASC' },
+      select: ['chunkIndex', 'chunkSize', 'checksum'],
+    });
+    const schemaVersion = request.schemaVersion ?? '1.0';
+    const generationVersion = request.generationVersion ?? 'legacy';
+    if (
+      metadata.length !== request.chunkCount ||
+      metadata.some((chunk, index) => chunk.chunkIndex !== index) ||
+      !request.combinedChecksum ||
+      !this.secureCompare(
+        getChunkManifestChecksum({
+          requestId,
+          schemaVersion,
+          generationVersion,
+          chunkCount: request.chunkCount,
+          totalSize: String(request.totalSize),
+          checksum: request.combinedChecksum,
+          chunks: metadata.map((chunk) => ({
+            index: chunk.chunkIndex,
+            size: chunk.chunkSize,
+            checksum: chunk.checksum,
+          })),
+        }),
+        request.manifestChecksum,
+      )
+    ) {
+      await this.invalidateCorruptExport(requestId);
+      throw new GoneException('Export manifest integrity check failed; request a new export.');
+    }
+
+    const chunk = await this.chunkRepository.findOne({
       where: { exportRequestId: requestId, chunkIndex },
     });
+    if (!chunk) return null;
+
+    const actualChecksum = crypto
+      .createHash('sha256')
+      .update(chunk.fileData)
+      .digest('hex');
+    if (
+      chunk.fileData.length !== chunk.chunkSize ||
+      !this.secureCompare(chunk.checksum, actualChecksum)
+    ) {
+      await this.invalidateCorruptExport(requestId);
+      throw new GoneException('Export chunk integrity check failed; request a new export.');
+    }
+    return chunk;
+  }
+
+  private async invalidateCorruptExport(requestId: string): Promise<void> {
+    await this.exportRepository.update(
+      { id: requestId, status: 'READY' },
+      {
+        status: 'FAILED',
+        isChunked: false,
+        chunkCount: 0,
+        totalSize: '0',
+        combinedChecksum: null,
+        manifestChecksum: null,
+        schemaVersion: null,
+        generationVersion: null,
+        fileData: null,
+        downloadTokenHash: null,
+        lastFailureReason: 'export_integrity_check_failed',
+      },
+    );
+    await this.chunkRepository.delete({ exportRequestId: requestId });
   }
 
   /**
@@ -548,6 +907,9 @@ export class DataExportService {
         chunkCount: 0,
         totalSize: '0',
         combinedChecksum: null,
+        manifestChecksum: null,
+        schemaVersion: null,
+        generationVersion: null,
         downloadTokenHash: null,
         lastFailureReason: reason,
       },
@@ -575,6 +937,9 @@ export class DataExportService {
         chunkCount: 0,
         totalSize: '0',
         combinedChecksum: null,
+        manifestChecksum: null,
+        schemaVersion: null,
+        generationVersion: null,
         downloadTokenHash: null,
         lastFailureReason: reason,
       },
@@ -628,7 +993,15 @@ export class DataExportService {
       throw new NotFoundException('Export file is not available');
     }
 
-    await this.assertUserCanExport(userId);
+    try {
+      await this.assertUserCanExport(userId);
+    } catch (error) {
+      await this.cancelExportForPrivacyChange(
+        requestId,
+        error instanceof NotFoundException ? 'account_deleted' : 'consent_withdrawn',
+      );
+      throw error;
+    }
     const currentVersion = await this.getExportPrivacySnapshotVersion(userId);
     if (!currentVersion || currentVersion !== request.privacySnapshotVersion) {
       await this.cancelExportForPrivacyChange(requestId);
@@ -698,6 +1071,9 @@ export class DataExportService {
     await this.exportRepository.update(requestId, {
       fileData,
       status: 'READY',
+      schemaVersion: EXPORT_SCHEMA_VERSION,
+      generationVersion: EXPORT_GENERATION_VERSION,
+      combinedChecksum: crypto.createHash('sha256').update(fileData).digest('hex'),
       completedAt: now,
     });
 
@@ -1247,7 +1623,8 @@ export class DataExportService {
   }
 
   buildExportManifest(): {
-    schemaVersion: '1.0';
+    schemaVersion: string;
+    generationVersion: string;
     files: Array<{
       name: string;
       source: string;
@@ -1255,7 +1632,8 @@ export class DataExportService {
     }>;
   } {
     return {
-      schemaVersion: '1.0',
+      schemaVersion: EXPORT_SCHEMA_VERSION,
+      generationVersion: EXPORT_GENERATION_VERSION,
       files: [
         {
           name: 'complete_data.json',

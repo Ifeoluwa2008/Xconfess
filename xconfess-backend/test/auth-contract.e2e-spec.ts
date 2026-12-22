@@ -7,6 +7,53 @@ import { Repository } from 'typeorm';
 import { User } from '../src/user/entities/user.entity';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+interface AuthContractFixture {
+  schemaVersion: 'auth-contract-v1';
+  source: 'synthetic';
+  user: {
+    emailLocalPart: string;
+    emailDomain: string;
+    usernamePrefix: string;
+    password: string;
+  };
+}
+
+function isAuthContractFixture(value: unknown): value is AuthContractFixture {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const fixture = value as Record<string, unknown>;
+  if (fixture.schemaVersion !== 'auth-contract-v1' || fixture.source !== 'synthetic') {
+    return false;
+  }
+  if (!fixture.user || typeof fixture.user !== 'object' || Array.isArray(fixture.user)) {
+    return false;
+  }
+  const user = fixture.user as Record<string, unknown>;
+  return (
+    typeof user.emailLocalPart === 'string' &&
+    typeof user.emailDomain === 'string' &&
+    typeof user.usernamePrefix === 'string' &&
+    typeof user.password === 'string'
+  );
+}
+
+const rawAuthFixture: unknown = JSON.parse(
+  readFileSync(
+    resolve(__dirname, 'fixtures/integration/auth-contract.v1.json'),
+    'utf8',
+  ),
+);
+if (!isAuthContractFixture(rawAuthFixture)) {
+  throw new Error('Unsupported or non-synthetic auth integration fixture.');
+}
+const authFixture = rawAuthFixture;
+const fixtureScope = `${process.env.JEST_WORKER_ID ?? '0'}-${process.pid}`;
+const fixtureEmail =
+  `${authFixture.user.emailLocalPart}+${fixtureScope}` +
+  `@${authFixture.user.emailDomain}`;
+const fixtureUsername = `${authFixture.user.usernamePrefix}-${fixtureScope}`;
 
 describe('Auth Contract (e2e)', () => {
   let app: INestApplication;
@@ -27,17 +74,19 @@ describe('Auth Contract (e2e)', () => {
   });
 
   beforeEach(async () => {
-    // Clean up test data
-    await userRepository.delete({});
+    await userRepository.delete({ email: fixtureEmail });
 
-    // Create test user
-    const hashedPassword = await bcrypt.hash('testpassword', 10);
+    const hashedPassword = await bcrypt.hash(authFixture.user.password, 10);
     testUser = await userRepository.save({
-      username: 'testuser',
-      email: 'test@example.com',
+      username: fixtureUsername,
+      email: fixtureEmail,
       password: hashedPassword,
       is_active: true,
     });
+  });
+
+  afterEach(async () => {
+    if (testUser?.id) await userRepository.delete(testUser.id);
   });
 
   afterAll(async () => {
@@ -49,15 +98,15 @@ describe('Auth Contract (e2e)', () => {
       const response = await request(app.getHttpServer())
         .post('/auth/login')
         .send({
-          email: 'test@example.com',
-          password: 'testpassword',
+          email: fixtureEmail,
+          password: authFixture.user.password,
         })
         .expect(200);
 
       expect(response.body).toHaveProperty('access_token');
       expect(response.body).toHaveProperty('user');
-      expect(response.body.user.email).toBe('test@example.com');
-      expect(response.body.user.username).toBe('testuser');
+      expect(response.body.user.email).toBe(fixtureEmail);
+      expect(response.body.user.username).toBe(fixtureUsername);
       expect(typeof response.body.access_token).toBe('string');
     });
 
@@ -65,7 +114,7 @@ describe('Auth Contract (e2e)', () => {
       await request(app.getHttpServer())
         .post('/auth/login')
         .send({
-          email: 'test@example.com',
+          email: fixtureEmail,
           password: 'wrongpassword',
         })
         .expect(401);
@@ -87,8 +136,8 @@ describe('Auth Contract (e2e)', () => {
       await request(app.getHttpServer())
         .post('/auth/login')
         .send({
-          email: 'test@example.com',
-          password: 'testpassword',
+          email: fixtureEmail,
+          password: authFixture.user.password,
         })
         .expect(401);
     });
@@ -119,8 +168,8 @@ describe('Auth Contract (e2e)', () => {
       const loginResponse = await request(app.getHttpServer())
         .post('/auth/login')
         .send({
-          email: 'test@example.com',
-          password: 'testpassword',
+          email: fixtureEmail,
+          password: authFixture.user.password,
         });
 
       accessToken = loginResponse.body.access_token;
@@ -133,8 +182,8 @@ describe('Auth Contract (e2e)', () => {
         .expect(200);
 
       expect(response.body).toHaveProperty('id');
-      expect(response.body).toHaveProperty('username', 'testuser');
-      expect(response.body).toHaveProperty('email', 'test@example.com');
+      expect(response.body).toHaveProperty('username', fixtureUsername);
+      expect(response.body).toHaveProperty('email', fixtureEmail);
       expect(response.body).toHaveProperty('is_active', true);
       expect(response.body).not.toHaveProperty('password');
     });
@@ -158,8 +207,8 @@ describe('Auth Contract (e2e)', () => {
       const loginResponse = await request(app.getHttpServer())
         .post('/auth/login')
         .send({
-          email: 'test@example.com',
-          password: 'testpassword',
+          email: fixtureEmail,
+          password: authFixture.user.password,
         });
 
       accessToken = loginResponse.body.access_token;
@@ -172,8 +221,8 @@ describe('Auth Contract (e2e)', () => {
         .expect(200);
 
       expect(response.body).toHaveProperty('id');
-      expect(response.body).toHaveProperty('username', 'testuser');
-      expect(response.body).toHaveProperty('email', 'test@example.com');
+      expect(response.body).toHaveProperty('username', fixtureUsername);
+      expect(response.body).toHaveProperty('email', fixtureEmail);
       expect(response.body).toHaveProperty('is_active', true);
       expect(response.body).not.toHaveProperty('password');
     });
@@ -190,9 +239,9 @@ describe('Auth Contract (e2e)', () => {
     it('should return AUTH_SESSION_EXPIRED for an expired token', async () => {
       const expiredToken = jwtService.sign(
         {
-          email: 'test@example.com',
+          email: fixtureEmail,
           sub: testUser.id,
-          username: 'testuser',
+          username: fixtureUsername,
           role: 'USER',
           scopes: [],
         },
@@ -215,8 +264,8 @@ describe('Auth Contract (e2e)', () => {
       const loginResponse = await request(app.getHttpServer())
         .post('/auth/login')
         .send({
-          email: 'test@example.com',
-          password: 'testpassword',
+          email: fixtureEmail,
+          password: authFixture.user.password,
         });
 
       accessToken = loginResponse.body.access_token;
@@ -244,8 +293,8 @@ describe('Auth Contract (e2e)', () => {
       const loginResponse = await request(app.getHttpServer())
         .post('/auth/login')
         .send({
-          email: 'test@example.com',
-          password: 'testpassword',
+          email: fixtureEmail,
+          password: authFixture.user.password,
         });
 
       // Verify token field name is 'access_token'
@@ -272,8 +321,8 @@ describe('Auth Contract (e2e)', () => {
       const loginResponse = await request(app.getHttpServer())
         .post('/auth/login')
         .send({
-          email: 'test@example.com',
-          password: 'testpassword',
+          email: fixtureEmail,
+          password: authFixture.user.password,
         });
 
       const loginUserData = loginResponse.body.user;

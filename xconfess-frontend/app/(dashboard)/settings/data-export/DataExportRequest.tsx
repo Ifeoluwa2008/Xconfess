@@ -7,6 +7,7 @@ import { useGlobalToast } from '@/app/components/common/Toast';
 import {
   dataExportApi,
   type DataExportHistoryItem,
+  type DataExportPreview,
   type DataExportStatus,
 } from '@/app/lib/api/client';
 
@@ -24,6 +25,8 @@ export default function DataExportRequest() {
   const [requestingExport, setRequestingExport] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<DataExportPreview | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastNotifiedStatus, setLastNotifiedStatus] = useState<Record<string, DataExportStatus>>({});
   /** Prevents concurrent submissions from double-clicks or fast retries. */
@@ -225,6 +228,18 @@ export default function DataExportRequest() {
     }
   };
 
+  const handlePreviewExport = async () => {
+    setPreviewing(true);
+    setError(null);
+    try {
+      setPreview(await dataExportApi.previewExport());
+    } catch {
+      setError('Unable to preview export contents right now. Please try again.');
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
   const handleRedownload = async (item: DataExportHistoryItem) => {
     if (!item.canRedownload) {
       return;
@@ -357,6 +372,15 @@ export default function DataExportRequest() {
       <div className="bg-white border rounded-xl p-6">
         <div className="text-center py-3 border-b border-slate-100 mb-4">
           <button
+            type="button"
+            onClick={handlePreviewExport}
+            disabled={previewing}
+            className="inline-flex items-center gap-2 mr-3 border border-indigo-300 text-indigo-700 font-medium py-2 px-4 rounded-lg transition-all disabled:opacity-60"
+          >
+            {previewing && <Loader2 size={15} className="animate-spin" />}
+            {previewing ? 'Previewing...' : 'Preview archive'}
+          </button>
+          <button
             onClick={handleRequestExport}
             disabled={requestingExport || hasInProgressJob}
             aria-disabled={requestingExport || hasInProgressJob}
@@ -376,6 +400,29 @@ export default function DataExportRequest() {
             </p>
           )}
         </div>
+
+        {preview && (
+          <section
+            aria-live="polite"
+            className="mb-5 rounded-lg border border-indigo-100 bg-indigo-50 p-4"
+          >
+            <h3 className="text-sm font-semibold text-slate-900">
+              Approximate archive contents
+            </h3>
+            <p className="mt-1 text-xs text-slate-600">
+              {preview.estimatedRecordCount.toLocaleString()} records · about{' '}
+              {(preview.estimatedSizeBytes / (1024 * 1024)).toFixed(1)} MB
+            </p>
+            <ul className="mt-2 grid grid-cols-2 gap-1 text-xs text-slate-700 sm:grid-cols-3">
+              {Object.entries(preview.sections).map(([section, count]) => (
+                <li key={section}>
+                  {section}: {count.toLocaleString()}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-slate-600">{preview.notice}</p>
+          </section>
+        )}
 
         {history.length === 0 ? (
           <p className="text-sm text-slate-500">No export requests yet.</p>

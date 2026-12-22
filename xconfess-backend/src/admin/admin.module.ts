@@ -42,6 +42,7 @@ import { ModerationPolicyRun } from './entities/moderation-policy-run.entity';
 import { ModerationGovernanceService } from './services/moderation-governance.service';
 import { ModerationGovernanceController } from './controllers/moderation-governance.controller';
 import { ModerationAccessGrantGuard } from '../auth/guards/moderation-access-grant.guard';
+import { MediaAttachmentReconciliationService } from './services/media-attachment-reconciliation.service';
 
 @Module({
   imports: [
@@ -90,6 +91,7 @@ import { ModerationAccessGrantGuard } from '../auth/guards/moderation-access-gra
     CrossDomainIntegrityService,
     ModerationGovernanceService,
     ModerationAccessGrantGuard,
+    MediaAttachmentReconciliationService,
   ],
   exports: [
     AdminService, 
@@ -100,6 +102,7 @@ import { ModerationAccessGrantGuard } from '../auth/guards/moderation-access-gra
     CrossDomainIntegrityService,
     CapabilityPolicyService,
     CapabilityGuard,
+    MediaAttachmentReconciliationService,
   ],
 })
 export class AdminModule {}

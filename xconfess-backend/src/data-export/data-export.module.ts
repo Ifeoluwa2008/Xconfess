@@ -6,6 +6,7 @@ import { DataExportService } from './data-export.service';
 import { DataCleanupService } from './data-export-cleanup';
 import { ExportRequest } from './entities/export-request.entity';
 import { ExportChunk } from './entities/export-chunk.entity';
+import { ExportCleanupCheckpoint } from './entities/export-cleanup-checkpoint.entity';
 import { ExportProcessor } from './export.processor';
 import { User } from '../user/entities/user.entity';
 import { EmailModule } from '../email/email.module';
@@ -23,7 +24,12 @@ const jobsEnabled = process.env.ENABLE_BACKGROUND_JOBS === 'true';
         removeOnFail: false,
       },
     }),
-    TypeOrmModule.forFeature([ExportRequest, ExportChunk, User]),
+    TypeOrmModule.forFeature([
+      ExportRequest,
+      ExportChunk,
+      ExportCleanupCheckpoint,
+      User,
+    ]),
     EmailModule,
     AuditLogModule,
   ],

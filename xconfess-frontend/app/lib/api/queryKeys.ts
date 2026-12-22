@@ -39,6 +39,11 @@ export const queryKeys = {
     list: () => ["topicSubscriptions", "list"] as const,
   },
 
+  topicInclusion: {
+    all: ["topicInclusion"] as const,
+    preferences: () => ["topicInclusion", "preferences"] as const,
+  },
+
   // ── Admin ────────────────────────────────────────────────────────────────
   // Top-level "admin" prefix lets you wipe all admin cache in one call:
   //   queryClient.invalidateQueries({ queryKey: queryKeys.admin.all() })
