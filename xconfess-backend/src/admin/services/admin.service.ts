@@ -15,6 +15,7 @@ import { Cron, CronExpression } from "@nestjs/schedule";
 import { Report, ReportStatus, ReportType } from "../entities/report.entity";
 import { AnonymousConfession } from "../../confession/entities/confession.entity";
 import { User, UserRole } from "../../user/entities/user.entity";
+import { AnalyticsConsentRecord } from "../../analytics/entities/analytics-consent-record.entity";
 import { ModerationService } from "./moderation.service";
 import { ModerationTemplateService } from "../../comment/moderation-template.service";
 import { AuditActionType } from "../../audit-log/audit-log.entity";
@@ -123,6 +124,8 @@ export class AdminService {
     private readonly confessionRepository: Repository<AnonymousConfession>,
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
+    @InjectRepository(AnalyticsConsentRecord)
+    private readonly analyticsConsentRepository: Repository<AnalyticsConsentRecord>,
     @InjectRepository(UserAnonymousUser)
     private readonly userAnonRepository: Repository<UserAnonymousUser>,
     @InjectRepository(Tip)
@@ -180,14 +183,24 @@ export class AdminService {
       dto.purpose,
     );
     const validScope = Object.values(SupportAccessScope).includes(dto.scope);
-    const requiredScope =
-      dto.purpose === SupportAccessPurpose.ACCOUNT_RECOVERY
-        ? SupportAccessScope.SECURITY_STATUS
-        : SupportAccessScope.ACCOUNT_STATUS;
+    const requiredScopeByPurpose: Record<
+      SupportAccessPurpose,
+      SupportAccessScope
+    > = {
+      [SupportAccessPurpose.ACCOUNT_STATUS]:
+        SupportAccessScope.ACCOUNT_STATUS,
+      [SupportAccessPurpose.ACCOUNT_RECOVERY]:
+        SupportAccessScope.SECURITY_STATUS,
+      [SupportAccessPurpose.PRIVACY_REVIEW]:
+        SupportAccessScope.PRIVACY_STATUS,
+    };
+    const requiredScope = requiredScopeByPurpose[dto.purpose];
     const purposeMatchesScope =
       validPurpose && validScope && dto.scope === requiredScope;
     let user: User | null = null;
+    let consentRecords: AnalyticsConsentRecord[] | null = null;
     let lookupFailed = false;
+    let lookupFailureReason: string | undefined;
     let lookupError: unknown;
     if (purposeMatchesScope) {
       try {
@@ -195,14 +208,39 @@ export class AdminService {
           where: { id: userId },
           select: {
             id: true,
-            username: true,
-            role: true,
-            is_active: true,
-            totpEnabled: true,
+            ...(dto.scope !== SupportAccessScope.PRIVACY_STATUS
+              ? { is_active: true }
+              : {}),
+            ...(dto.scope === SupportAccessScope.ACCOUNT_STATUS
+              ? { username: true, role: true }
+              : {}),
+            ...(dto.scope === SupportAccessScope.SECURITY_STATUS
+              ? { totpEnabled: true }
+              : {}),
+            ...(dto.scope === SupportAccessScope.PRIVACY_STATUS
+              ? { privacySettings: true, personalizationEnabled: true }
+              : {}),
           },
         });
+        if (user && dto.scope === SupportAccessScope.PRIVACY_STATUS) {
+          consentRecords = await this.analyticsConsentRepository.find({
+            where: { userId },
+            select: {
+              policyVersion: true,
+              consentGiven: true,
+              withdrawnAt: true,
+              updatedAt: true,
+            },
+            order: { updatedAt: "DESC" },
+            take: 50,
+          });
+        }
       } catch (error) {
         lookupFailed = true;
+        lookupFailureReason =
+          user && dto.scope === SupportAccessScope.PRIVACY_STATUS
+            ? "consent_lookup_failed"
+            : "account_lookup_failed";
         lookupError = error;
       }
     }
@@ -217,7 +255,7 @@ export class AdminService {
         decision: user && !lookupFailed ? "allowed" : "denied",
         purpose: dto.purpose,
         scope: dto.scope,
-        ...(lookupFailed ? { reason: "account_lookup_failed" } : {}),
+        ...(lookupFailed ? { reason: lookupFailureReason } : {}),
         ...(!user && !lookupFailed ? { reason: "account_not_found" } : {}),
       },
       context: {
@@ -239,19 +277,38 @@ export class AdminService {
       throw new NotFoundException("Account not found.");
     }
 
-    const subject =
-      dto.scope === SupportAccessScope.ACCOUNT_STATUS
-        ? {
-            id: user.id,
-            username: user.username,
-            role: user.role,
-            isActive: user.is_active,
-          }
-        : {
-            id: user.id,
-            isActive: user.is_active,
-            twoFactorEnabled: user.totpEnabled,
-          };
+    let subject: Record<string, unknown>;
+    if (dto.scope === SupportAccessScope.ACCOUNT_STATUS) {
+      subject = {
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        isActive: user.is_active,
+      };
+    } else if (dto.scope === SupportAccessScope.SECURITY_STATUS) {
+      subject = {
+        id: user.id,
+        isActive: user.is_active,
+        twoFactorEnabled: user.totpEnabled,
+      };
+    } else {
+      const settings = user.privacySettings;
+      subject = {
+        privacy: {
+          discoverable: settings?.isDiscoverable !== false,
+          canReceiveReplies: settings?.canReceiveReplies !== false,
+          showReactions: settings?.showReactions !== false,
+          dataProcessingConsent: settings?.dataProcessingConsent !== false,
+          personalizationEnabled: user.personalizationEnabled !== false,
+        },
+        analyticsConsents: (consentRecords ?? []).map((record) => ({
+          policyVersion: record.policyVersion,
+          consentGiven: record.consentGiven && !record.withdrawnAt,
+          updatedAt: record.updatedAt,
+          withdrawnAt: record.withdrawnAt ?? null,
+        })),
+      };
+    }
 
     return {
       decision: "allowed" as const,
