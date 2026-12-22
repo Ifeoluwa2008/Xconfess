@@ -12,7 +12,13 @@ import { DataExportService } from './data-export.service';
 import { EmailService } from '../email/email.service';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { EXPORT_QUEUE_NAME } from './data-export.constants';
+import {
+  EXPORT_GENERATION_VERSION,
+  EXPORT_QUEUE_NAME,
+  EXPORT_SCHEMA_VERSION,
+  ExportChunkDescriptor,
+  getChunkManifestChecksum,
+} from './data-export.constants';
 import { QUEUE_WORKER_CONCURRENCY } from '../config/queue-concurrency.config';
 
 @Processor(EXPORT_QUEUE_NAME, {
@@ -64,8 +70,23 @@ export class ExportProcessor extends WorkerHost {
 
       // Stamp processingAt and flip status to PROCESSING
       const ownsProcessingLease =
-        await this.dataExportService.markExportProcessing(requestId);
+        await this.dataExportService.markExportProcessing(
+          requestId,
+          privacySnapshotVersion,
+        );
       if (!ownsProcessingLease) return;
+      await this.chunkRepository.delete({ exportRequestId: requestId });
+      await this.exportRepository.update(
+        { id: requestId, status: 'PROCESSING' },
+        {
+          isChunked: false,
+          chunkCount: 0,
+          totalSize: '0',
+          combinedChecksum: null,
+          manifestChecksum: null,
+          fileData: null,
+        },
+      );
 
       // Issue #106: check for cancellation before doing expensive work
       if (await this.dataExportService.isExportCancelled(requestId)) {
@@ -106,6 +127,9 @@ export class ExportProcessor extends WorkerHost {
           chunkCount: result.chunkCount,
           totalSize: result.totalSize.toString(),
           combinedChecksum: result.combinedChecksum,
+          manifestChecksum: result.manifestChecksum,
+          schemaVersion: EXPORT_SCHEMA_VERSION,
+          generationVersion: EXPORT_GENERATION_VERSION,
           completedAt,
         },
       );
@@ -150,6 +174,7 @@ export class ExportProcessor extends WorkerHost {
     chunkCount: number;
     totalSize: number;
     combinedChecksum: string;
+    manifestChecksum: string;
   }> {
     return new Promise((resolve, reject) => {
       const archive = archiver('zip', { zlib: { level: 9 } });
@@ -158,6 +183,7 @@ export class ExportProcessor extends WorkerHost {
       let totalSize = 0;
       let currentChunkBuffer: Buffer[] = [];
       let currentChunkSize = 0;
+      const chunks: ExportChunkDescriptor[] = [];
 
       const saveChunk = async (buffer: Buffer, index: number) => {
         if (await this.dataExportService.isExportCancelled(requestId)) {
@@ -178,6 +204,7 @@ export class ExportProcessor extends WorkerHost {
           chunkSize: buffer.length,
           checksum,
         });
+        chunks.push({ index, size: buffer.length, checksum });
         await this.exportRepository.update(requestId, {
           chunkCount: index + 1,
           processingAt: new Date(),
@@ -223,10 +250,21 @@ export class ExportProcessor extends WorkerHost {
       archive.on('error', (err) => reject(err));
       chunkProcessor.on('error', (err) => reject(err));
       chunkProcessor.on('finish', () => {
+        const combinedChecksum = combinedHash.digest('hex');
+        const totalSizeString = String(totalSize);
         resolve({
           chunkCount,
           totalSize,
-          combinedChecksum: combinedHash.digest('hex'),
+          combinedChecksum,
+          manifestChecksum: getChunkManifestChecksum({
+            requestId,
+            schemaVersion: EXPORT_SCHEMA_VERSION,
+            generationVersion: EXPORT_GENERATION_VERSION,
+            chunkCount,
+            totalSize: totalSizeString,
+            checksum: combinedChecksum,
+            chunks,
+          }),
         });
       });
 

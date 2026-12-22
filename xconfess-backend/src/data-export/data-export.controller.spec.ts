@@ -25,6 +25,7 @@ describe('DataExportController', () => {
       getRedownloadLink: jest.fn(),
       getExportFile: jest.fn(),
       getExportChunk: jest.fn(),
+      getChunkDownloadManifest: jest.fn(),
       generateSignedDownloadUrl: jest.fn(),
       assertCanDeliverExport: jest.fn().mockResolvedValue(undefined),
       validateAndConsumeToken: jest.fn().mockResolvedValue(true),
@@ -85,14 +86,15 @@ describe('DataExportController', () => {
     userId: string,
     chunkIndex: number,
     expiresMs: number,
+    manifestChecksum = 'a'.repeat(64),
     secret = 'test-secret',
   ) {
-    const dataToSign = `${requestId}:${userId}:${chunkIndex}:${expiresMs}`;
+    const dataToSign = `${requestId}:${userId}:${chunkIndex}:${expiresMs}:${manifestChecksum}`;
     const signature = crypto
       .createHmac('sha256', secret)
       .update(dataToSign)
       .digest('hex');
-    return { signature };
+    return { signature, manifestChecksum };
   }
 
   describe('Download Endpoint Security', () => {
@@ -312,7 +314,12 @@ describe('DataExportController', () => {
       const requestId = 'req-1';
       const userId = 'user-1';
       const chunkIndex = '2';
-      const { signature } = buildChunkParams(requestId, userId, 2, futureTime);
+      const { signature, manifestChecksum } = buildChunkParams(
+        requestId,
+        userId,
+        2,
+        futureTime,
+      );
 
       const mockChunk = {
         fileData: Buffer.from('chunk data'),
@@ -332,18 +339,21 @@ describe('DataExportController', () => {
         chunkIndex,
         undefined,
         mockRes,
+        manifestChecksum,
       );
 
       expect(mockExportService.getExportChunk).toHaveBeenCalledWith(
         requestId,
         userId,
         2,
+        manifestChecksum,
       );
       expect(mockRes.set).toHaveBeenCalledWith({
         'Content-Type': 'application/zip',
         'Content-Disposition': `attachment; filename="xconfess-data-${userId}-part3.zip"`,
         'Content-Length': 10,
         'X-Chunk-Checksum': 'abc123',
+        'X-Export-Manifest-Checksum': manifestChecksum,
       });
     });
 
@@ -354,9 +364,10 @@ describe('DataExportController', () => {
       const chunkIndex = '2';
 
       // Signature built without chunk index — invalid for a chunked request.
+      const manifestChecksum = 'b'.repeat(64);
       const badSig = crypto
         .createHmac('sha256', 'test-secret')
-        .update(`${requestId}:${userId}:${futureTime}`)
+        .update(`${requestId}:${userId}:2:${futureTime}:wrong-manifest`)
         .digest('hex');
 
       await expect(
@@ -368,6 +379,7 @@ describe('DataExportController', () => {
           chunkIndex,
           undefined,
           {} as any,
+          manifestChecksum,
         ),
       ).rejects.toThrow(UnauthorizedException);
     });
@@ -395,16 +407,20 @@ describe('DataExportController', () => {
       mockExportService.getExportFile.mockResolvedValue(
         mockChunkedExport as any,
       );
-      mockExportService.generateSignedDownloadUrl
-        .mockResolvedValueOnce(
-          'https://backend.example.com/api/data-export/download/req-1?userId=user-1&expires=123&signature=abc&chunk=0',
-        )
-        .mockResolvedValueOnce(
-          'https://backend.example.com/api/data-export/download/req-1?userId=user-1&expires=123&signature=def&chunk=1',
-        )
-        .mockResolvedValueOnce(
-          'https://backend.example.com/api/data-export/download/req-1?userId=user-1&expires=123&signature=ghi&chunk=2',
-        );
+      mockExportService.getChunkDownloadManifest.mockResolvedValue({
+        schemaVersion: '1.1',
+        generationVersion: '1.0.0',
+        chunkCount: 3,
+        totalSize: '3000',
+        checksum: 'def456',
+        manifestChecksum: 'manifest-hash',
+        expiresAt: futureTime,
+        chunks: [
+          { index: 0, size: 1000, checksum: 'a', downloadUrl: 'chunk=0' },
+          { index: 1, size: 1000, checksum: 'b', downloadUrl: 'chunk=1' },
+          { index: 2, size: 1000, checksum: 'c', downloadUrl: 'chunk=2' },
+        ],
+      } as any);
 
       const mockRes = { json: jest.fn() } as any;
 
@@ -418,17 +434,20 @@ describe('DataExportController', () => {
         mockRes,
       );
 
-      expect(mockRes.json).toHaveBeenCalledWith({
+      expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({
         message: 'This export is multi-part.',
+        schemaVersion: '1.1',
+        generationVersion: '1.0.0',
         chunkCount: 3,
         totalSize: '3000',
         checksum: 'def456',
-        downloadUrls: [
-          expect.stringContaining('chunk=0'),
-          expect.stringContaining('chunk=1'),
-          expect.stringContaining('chunk=2'),
-        ],
-      });
+        manifestChecksum: 'manifest-hash',
+        chunks: expect.arrayContaining([
+          expect.objectContaining({ index: 0, downloadUrl: 'chunk=0' }),
+          expect.objectContaining({ index: 1, downloadUrl: 'chunk=1' }),
+          expect.objectContaining({ index: 2, downloadUrl: 'chunk=2' }),
+        ]),
+      }));
     });
 
     it('should handle missing export files gracefully', async () => {

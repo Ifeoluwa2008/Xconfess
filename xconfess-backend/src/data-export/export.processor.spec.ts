@@ -9,6 +9,10 @@ import { EmailService } from '../email/email.service';
 import { ConfigService } from '@nestjs/config';
 import { Job } from 'bullmq';
 
+jest.mock('../email/email.service', () => ({
+  EmailService: class EmailService {},
+}));
+
 describe('ExportProcessor', () => {
   let processor: ExportProcessor;
   let exportRepo: any;
@@ -31,9 +35,14 @@ describe('ExportProcessor', () => {
     dataExportService = {
       compileUserData: jest.fn(),
       convertToCsv: jest.fn(() => 'test,csv'),
+      buildExportManifest: jest.fn(() => ({ schemaVersion: '1.1', files: [] })),
       markExportFailed: jest.fn(),
       markExportProcessing: jest.fn().mockResolvedValue(true),
       isExportCancelled: jest.fn(async () => false), // Issue #106: cancellation check
+      getExportPrivacySnapshotVersion: jest
+        .fn()
+        .mockResolvedValue('snapshot-v1'),
+      cancelExportForPrivacyChange: jest.fn(),
     };
     exportRepo.update.mockResolvedValue({ affected: 1 });
 
