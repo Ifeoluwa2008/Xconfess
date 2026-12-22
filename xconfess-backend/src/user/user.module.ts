@@ -13,6 +13,8 @@ import { ConfessionModule } from '../confession/confession.module';
 import { AuthModule } from '../auth/auth.module';
 import { FeatureFlagsModule } from '../feature-flags/feature-flags.module';
 import { DataExportModule } from '../data-export/data-export.module';
+import { RegistrationRetentionService } from './registration-retention.service';
+import { AuditLogModule } from '../audit-log/audit-log.module';
 
 @Module({
   imports: [
@@ -23,8 +25,9 @@ import { DataExportModule } from '../data-export/data-export.module';
     forwardRef(() => EmailModule),
     forwardRef(() => ConfessionModule),
     DataExportModule,
+    AuditLogModule,
   ],
-  providers: [UserService, AnonymousUserService],
+  providers: [UserService, AnonymousUserService, RegistrationRetentionService],
   controllers: [UserPublicController, UserController],
   exports: [UserService, AnonymousUserService],
 })

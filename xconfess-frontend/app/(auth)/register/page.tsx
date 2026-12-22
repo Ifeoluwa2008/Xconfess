@@ -10,7 +10,7 @@ import { Input } from '@/app/components/ui/input';
 import { BrandLogo } from '@/app/components/brand/BrandLogo';
 import { useAuth } from '@/app/lib/hooks/useAuth';
 import { getErrorMessage, extractRequestId } from '@/app/lib/utils/errorHandler';
-import { getAuthFieldError } from '@/app/lib/api/authService';
+import { authApi, getAuthFieldError } from '@/app/lib/api/authService';
 import { RequestIdNotice } from '@/app/components/auth/RequestIdNotice';
 import {
   validateRegisterForm,
@@ -46,6 +46,9 @@ export default function RegisterPage() {
   const [submitError, setSubmitError] = useState('');
   const [errorRequestId, setErrorRequestId] = useState<string | undefined>();
   const [loading, setLoading] = useState(false);
+  const [registrationSubmitted, setRegistrationSubmitted] = useState(false);
+  const [resendMessage, setResendMessage] = useState('');
+  const [resending, setResending] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
@@ -93,7 +96,7 @@ export default function RegisterPage() {
         email: parsed.data.email,
         password: parsed.data.password,
       });
-      router.push(getAuthRedirectTarget('/dashboard'));
+      setRegistrationSubmitted(true);
     } catch (error) {
       const field = getAuthFieldError(error);
       const message = getErrorMessage(error);
@@ -130,12 +133,53 @@ export default function RegisterPage() {
               </span>
               <span className="inline-flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />
-                Automatic sign-in
+                Email verification
               </span>
             </div>
           </div>
 
           <form onSubmit={doRegister} className="luxury-panel rounded-2xl p-7 sm:p-8">
+            {registrationSubmitted ? (
+              <div className="space-y-5" role="status">
+                <h2 className="font-editorial text-4xl text-[var(--foreground)]">
+                  Check your email
+                </h2>
+                <p className="text-sm leading-7 text-[var(--secondary)]">
+                  If the address can be used, a verification email has been sent.
+                  Verify it before signing in. Links expire after the configured
+                  verification period.
+                </p>
+                <Button
+                  type="button"
+                  disabled={resending}
+                  onClick={async () => {
+                    setResending(true);
+                    setResendMessage('');
+                    try {
+                      const result = await authApi.resendRegistrationVerification(email);
+                      setResendMessage(result.message);
+                    } catch {
+                      setResendMessage('Unable to request another email right now.');
+                    } finally {
+                      setResending(false);
+                    }
+                  }}
+                  className="w-full"
+                >
+                  {resending ? 'Sending...' : 'Resend verification email'}
+                </Button>
+                {resendMessage && <p className="text-sm" role="status">{resendMessage}</p>}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => router.push(buildAuthSwitchUrl('/login'))}
+                  className="w-full"
+                >
+                  Sign in
+                </Button>
+              </div>
+            ) : (
+              <>
             <div className="space-y-3">
               <p className="eyebrow">Account setup</p>
               <h2 className="font-editorial text-4xl text-[var(--foreground)]">
@@ -287,18 +331,13 @@ export default function RegisterPage() {
             >
               Sign in
             </Button>
+              </>
+            )}
           </form>
         </div>
       </div>
     </div>
   );
-}
-
-function getAuthRedirectTarget(fallback: string): string {
-  if (typeof window === 'undefined') return fallback;
-
-  const next = new URLSearchParams(window.location.search).get('next');
-  return isSafeAuthRedirect(next) ? next : fallback;
 }
 
 function buildAuthSwitchUrl(path: '/register' | '/login'): string {

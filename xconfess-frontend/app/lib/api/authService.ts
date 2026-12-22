@@ -165,7 +165,7 @@ export const authApi = {
   /**
    * Register new user via the /api/users/register proxy route
    * @param data - Registration data (email, password, username)
-   * @returns Registered user data
+   * @returns Generic email-verification notice
    */
   async register(data: RegisterData): Promise<RegisterResponse> {
     try {
@@ -197,6 +197,42 @@ export const authApi = {
       logError(appError, 'authApi.register');
       throw appError;
     }
+  },
+
+  async verifyRegistrationEmail(token: string): Promise<{ message: string }> {
+    const response = await fetch('/api/users/verify-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new AppError(
+        (body as any)?.message ?? `Email verification failed (${response.status})`,
+        (body as any)?.code ?? 'EMAIL_VERIFICATION_FAILED',
+        response.status,
+        { responseBody: body, path: '/api/users/verify-email' },
+      );
+    }
+    return body as { message: string };
+  },
+
+  async resendRegistrationVerification(email: string): Promise<{ message: string }> {
+    const response = await fetch('/api/users/resend-verification', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new AppError(
+        (body as any)?.message ?? `Request failed (${response.status})`,
+        (body as any)?.code ?? 'VERIFICATION_RESEND_FAILED',
+        response.status,
+        { responseBody: body, path: '/api/users/resend-verification' },
+      );
+    }
+    return body as { message: string };
   },
 
   /**

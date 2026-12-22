@@ -61,6 +61,24 @@ export class User {
   @Column({ name: 'email_hash', type: 'varchar', length: 64, unique: true })
   emailHash!: string;
 
+  @Column({ name: 'email_verified', type: 'boolean', default: true })
+  emailVerified!: boolean;
+
+  @Column({
+    name: 'registration_verification_token_hash',
+    type: 'varchar',
+    length: 64,
+    nullable: true,
+  })
+  registrationVerificationTokenHash!: string | null;
+
+  @Column({
+    name: 'registration_verification_token_expires_at',
+    type: 'timestamp',
+    nullable: true,
+  })
+  registrationVerificationTokenExpiresAt!: Date | null;
+
   @Column({ type: 'enum', enum: UserRole, default: UserRole.USER })
   role!: UserRole;
 
