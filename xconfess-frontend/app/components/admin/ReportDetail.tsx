@@ -39,8 +39,10 @@ export default function ReportDetail({
   };
 
   const resolveMutation = useMutation({
-    mutationFn: ({ id, notes }: { id: string; notes?: string }) =>
-      adminApi.resolveReport(id, notes),
+    mutationFn: async ({ id, notes }: { id: string; notes?: string }) => {
+      const { claimToken } = await adminApi.claimReport(id);
+      return adminApi.resolveReport(id, notes, claimToken);
+    },
     onMutate: async ({ id }) => {
       await queryClient.cancelQueries({ queryKey: queryKeys.admin.reports.all() });
       const snapshots = queryClient.getQueriesData({
@@ -66,8 +68,10 @@ export default function ReportDetail({
   });
 
   const dismissMutation = useMutation({
-    mutationFn: ({ id, notes }: { id: string; notes?: string }) =>
-      adminApi.dismissReport(id, notes),
+    mutationFn: async ({ id, notes }: { id: string; notes?: string }) => {
+      const { claimToken } = await adminApi.claimReport(id);
+      return adminApi.dismissReport(id, notes, claimToken);
+    },
     onMutate: async ({ id }) => {
       await queryClient.cancelQueries({ queryKey: queryKeys.admin.reports.all() });
       const snapshots = queryClient.getQueriesData({

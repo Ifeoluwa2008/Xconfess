@@ -54,6 +54,7 @@ function createChainableQB(overrides: Partial<any> = {}) {
     skip: jest.fn().mockReturnThis(),
     getManyAndCount: jest.fn(),
     getMany: jest.fn(),
+    getOne: jest.fn(),
     getCount: jest.fn(),
     getRawMany: jest.fn(),
     getRawOne: jest.fn(),
@@ -65,6 +66,14 @@ function createChainableQB(overrides: Partial<any> = {}) {
 }
 
 describe("AdminService", () => {
+  const activeClaimToken = "5c46b470-d8bd-498f-ab64-7e918ecb6068";
+  const activeClaim = (adminId: number) => ({
+    claimedBy: adminId,
+    claimToken: activeClaimToken,
+    claimStartedAt: new Date(),
+    claimExpiresAt: new Date(Date.now() + 60_000),
+  });
+
   const moderationService: Partial<ModerationService> = {
     logAction: jest.fn(),
   };
@@ -159,8 +168,18 @@ describe("AdminService", () => {
 
   let service: AdminService;
 
+  const configureLockedReports = (reports: any[]) => {
+    const qb = createChainableQB({
+      getOne: jest.fn().mockResolvedValue(reports[0] ?? null),
+      getMany: jest.fn().mockResolvedValue(reports),
+    });
+    reportRepository.createQueryBuilder.mockReturnValue(qb);
+    return qb;
+  };
+
   beforeEach(() => {
     jest.resetAllMocks();
+    reportRepository.createQueryBuilder.mockReturnValue(createChainableQB());
     actionApprovalRepository.create.mockImplementation((approval: any) => approval);
     policyRunRepository.create.mockImplementation((run: any) => run);
     cacheService.buildKey.mockImplementation((...parts: string[]) =>
@@ -365,6 +384,117 @@ describe("AdminService", () => {
     );
   });
 
+  it("claims available reports under a row lock and returns only lease credentials", async () => {
+    const report: any = { id: "r1", status: ReportStatus.PENDING };
+    const qb = configureLockedReports([report]);
+    reportRepository.save.mockImplementation(async (value: any) => value);
+
+    const claim = await service.claimReport("r1", 21);
+
+    expect(qb.setLock).toHaveBeenCalledWith("pessimistic_write");
+    expect(claim).toEqual({
+      reportId: "r1",
+      claimToken: expect.any(String),
+      expiresAt: expect.any(Date),
+    });
+    expect(Object.keys(claim).sort()).toEqual([
+      "claimToken",
+      "expiresAt",
+      "reportId",
+    ]);
+    expect(report.claimedBy).toBe(21);
+  });
+
+  it("reclaims expired claims with a new token that fences the prior reviewer", async () => {
+    const report: any = {
+      id: "r1",
+      status: ReportStatus.PENDING,
+      claimedBy: 21,
+      claimToken: activeClaimToken,
+      claimStartedAt: new Date(Date.now() - 6 * 60_000),
+      claimExpiresAt: new Date(Date.now() - 1),
+    };
+    configureLockedReports([report]);
+    reportRepository.save.mockImplementation(async (value: any) => value);
+
+    const replacement = await service.claimReport("r1", 22);
+    expect(replacement.claimToken).not.toBe(activeClaimToken);
+
+    configureLockedReports([report]);
+    await expect(
+      service.resolveReport("r1", 21, null, undefined, undefined, activeClaimToken),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it("does not return a successful claim when persistence fails", async () => {
+    configureLockedReports([{ id: "r1", status: ReportStatus.PENDING }]);
+    reportRepository.save.mockRejectedValue(new Error("database unavailable"));
+
+    await expect(service.claimReport("r1", 21)).rejects.toThrow(
+      "database unavailable",
+    );
+  });
+
+  it("renews only within the total claim duration", async () => {
+    const startedAt = new Date(Date.now() - 14 * 60_000);
+    const report: any = {
+      id: "r1",
+      status: ReportStatus.PENDING,
+      claimedBy: 21,
+      claimToken: activeClaimToken,
+      claimStartedAt: startedAt,
+      claimExpiresAt: new Date(Date.now() + 30_000),
+    };
+    configureLockedReports([report]);
+    reportRepository.save.mockImplementation(async (value: any) => value);
+
+    const result = await service.renewReportClaim("r1", 21, activeClaimToken);
+
+    expect(result.expiresAt.getTime()).toBeLessThanOrEqual(
+      startedAt.getTime() + 15 * 60_000,
+    );
+    expect(result.expiresAt.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it("rejects expired decision attempts and does not persist them", async () => {
+    const report: any = {
+      id: "r1",
+      status: ReportStatus.PENDING,
+      ...activeClaim(21),
+      claimExpiresAt: new Date(Date.now() - 1),
+    };
+    configureLockedReports([report]);
+
+    await expect(
+      service.resolveReport("r1", 21, null, undefined, undefined, activeClaimToken),
+    ).rejects.toBeInstanceOf(GoneException);
+    expect(reportRepository.save).not.toHaveBeenCalled();
+  });
+
+  it("allows only the token owner to release a report claim", async () => {
+    const report: any = {
+      id: "r1",
+      status: ReportStatus.PENDING,
+      ...activeClaim(21),
+    };
+    configureLockedReports([report]);
+    reportRepository.save.mockImplementation(async (value: any) => value);
+
+    await expect(
+      service.releaseReportClaim(
+        "r1",
+        21,
+        "1cfe5c58-cbcf-47a5-b44e-d18232056e30",
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(reportRepository.save).not.toHaveBeenCalled();
+
+    await expect(
+      service.releaseReportClaim("r1", 21, activeClaimToken),
+    ).resolves.toEqual({ reportId: "r1", released: true });
+    expect(report.claimToken).toBeNull();
+  });
+
   it("resolveReport updates status and logs audit action", async () => {
     const report: any = {
       id: "r1",
@@ -372,11 +502,19 @@ describe("AdminService", () => {
       type: "spam",
       confessionId: "c1",
       confession: { message: "not-encrypted" },
+      ...activeClaim(1),
     };
-    reportRepository.findOne.mockResolvedValue(report);
+    configureLockedReports([report]);
     reportRepository.save.mockImplementation(async (r: any) => r);
 
-    const res = await service.resolveReport("r1", 1, "ok", null, {} as any);
+    const res = await service.resolveReport(
+      "r1",
+      1,
+      "ok",
+      null,
+      {} as any,
+      activeClaimToken,
+    );
     expect(res.status).toBe(ReportStatus.RESOLVED);
     expect(moderationService.logAction).toHaveBeenCalledWith(
       1,
@@ -391,12 +529,13 @@ describe("AdminService", () => {
   });
 
   it("resolveReport throws if already resolved", async () => {
-    reportRepository.findOne.mockResolvedValue({
+    configureLockedReports([{
       id: "r1",
       status: ReportStatus.RESOLVED,
-    });
+      ...activeClaim(1),
+    }]);
     await expect(
-      service.resolveReport("r1", 1, null, undefined),
+      service.resolveReport("r1", 1, null, undefined, undefined, activeClaimToken),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
@@ -448,6 +587,7 @@ describe("AdminService", () => {
         resolvedAt: null,
         resolutionNotes: null,
         templateId: null,
+        ...activeClaim(1),
       } as any,
     };
 
@@ -455,7 +595,9 @@ describe("AdminService", () => {
       async (work: any) => {
         const stagedReport = { ...committedState.report };
         const txReportRepo = {
-          findOne: jest.fn().mockResolvedValue(stagedReport),
+          createQueryBuilder: jest.fn().mockReturnValue(
+            createChainableQB({ getOne: jest.fn().mockResolvedValue(stagedReport) }),
+          ),
           save: jest.fn().mockImplementation(async (report: any) => report),
         };
 
@@ -483,7 +625,7 @@ describe("AdminService", () => {
     );
 
     await expect(
-      service.resolveReport("r1", 1, "note", null, {} as any),
+      service.resolveReport("r1", 1, "note", null, {} as any, activeClaimToken),
     ).rejects.toThrow("Injected audit failure");
 
     expect(committedState.report.status).toBe(ReportStatus.PENDING);
@@ -499,11 +641,18 @@ describe("AdminService", () => {
       status: ReportStatus.PENDING,
       type: "spam",
       confessionId: "c1",
+      ...activeClaim(2),
     };
-    reportRepository.findOne.mockResolvedValue(report);
+    configureLockedReports([report]);
     reportRepository.save.mockImplementation(async (r: any) => r);
 
-    const res = await service.dismissReport("r1", 2, "no violation", {} as any);
+    const res = await service.dismissReport(
+      "r1",
+      2,
+      "no violation",
+      {} as any,
+      activeClaimToken,
+    );
     expect(res.status).toBe(ReportStatus.DISMISSED);
     expect(moderationService.logAction).toHaveBeenCalledWith(
       2,
@@ -518,7 +667,7 @@ describe("AdminService", () => {
   });
 
   it("bulkResolveReports returns structured result when none pending", async () => {
-    reportRepository.find.mockResolvedValue([]);
+    configureLockedReports([]);
     const result = await service.bulkResolveReports(["a"], 1, null, undefined);
     expect(result.resolved).toBe(0);
     expect(result.notFound).toBe(1);
@@ -526,15 +675,18 @@ describe("AdminService", () => {
   });
 
   it("bulkResolveReports resolves pending reports and logs per-report audit", async () => {
-    reportRepository.find.mockResolvedValue([
-      { id: "a", status: ReportStatus.PENDING },
-    ]);
+    configureLockedReports([{
+      id: "a",
+      status: ReportStatus.PENDING,
+      ...activeClaim(1),
+    }]);
     reportRepository.save.mockResolvedValue(undefined);
     const result = await service.bulkResolveReports(
       ["a"],
       1,
       "notes",
       {} as any,
+      [{ reportId: "a", claimToken: activeClaimToken }],
     );
     expect(result.resolved).toBe(1);
     expect(result.skipped).toBe(0);
@@ -553,9 +705,11 @@ describe("AdminService", () => {
   });
 
   it("bulkResolveReports skips already-resolved reports", async () => {
-    reportRepository.find.mockResolvedValue([
-      { id: "b", status: ReportStatus.RESOLVED },
-    ]);
+    configureLockedReports([{
+      id: "b",
+      status: ReportStatus.RESOLVED,
+      ...activeClaim(1),
+    }]);
     reportRepository.save.mockResolvedValue(undefined);
     const result = await service.bulkResolveReports(["b"], 1, null, undefined);
     expect(result.resolved).toBe(0);
@@ -575,9 +729,9 @@ describe("AdminService", () => {
   });
 
   it("bulkResolveReports handles mixed success/skip/not_found in one call", async () => {
-    reportRepository.find.mockResolvedValue([
-      { id: "ok", status: ReportStatus.PENDING },
-      { id: "skip", status: ReportStatus.DISMISSED },
+    configureLockedReports([
+      { id: "ok", status: ReportStatus.PENDING, ...activeClaim(1) },
+      { id: "skip", status: ReportStatus.DISMISSED, ...activeClaim(1) },
     ]);
     reportRepository.save.mockResolvedValue(undefined);
     const result = await service.bulkResolveReports(
@@ -585,6 +739,7 @@ describe("AdminService", () => {
       1,
       "bulk",
       {} as any,
+      [{ reportId: "ok", claimToken: activeClaimToken }],
     );
     expect(result.requested).toBe(3);
     expect(result.resolved).toBe(1);
@@ -1456,13 +1611,26 @@ describe("AdminService", () => {
         name: "resolveReport",
         allowed: privileged,
         invoke: (actor, objectId) =>
-          service.resolveReport(objectId, actorIds[actor] as number, null, undefined),
+          service.resolveReport(
+            objectId,
+            actorIds[actor] as number,
+            null,
+            undefined,
+            undefined,
+            activeClaimToken,
+          ),
       },
       {
         name: "dismissReport",
         allowed: privileged,
         invoke: (actor, objectId) =>
-          service.dismissReport(objectId, actorIds[actor] as number, null, undefined),
+          service.dismissReport(
+            objectId,
+            actorIds[actor] as number,
+            null,
+            undefined,
+            activeClaimToken,
+          ),
       },
       {
         name: "banUser",
@@ -1496,12 +1664,13 @@ describe("AdminService", () => {
       "$name enforces the authorization matrix for every actor",
       async ({ allowed, invoke }) => {
         for (const actor of actors) {
-          reportRepository.findOne.mockResolvedValue({
+          configureLockedReports([{
             id: "r1",
             status: ReportStatus.PENDING,
             type: "spam",
             confessionId: "c1",
-          });
+            ...activeClaim(actorIds[actor] ?? 0),
+          }]);
           reportRepository.save.mockImplementation(async (r: any) => r);
           confessionRepository.findOne.mockResolvedValue({ id: "c1" });
           confessionRepository.save.mockImplementation(async (c: any) => c);

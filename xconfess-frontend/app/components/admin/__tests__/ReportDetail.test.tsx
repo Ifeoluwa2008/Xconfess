@@ -18,6 +18,7 @@ jest.mock('@/app/components/common/Toast', () => ({
 
 jest.mock('@/app/lib/api/admin', () => ({
   adminApi: {
+    claimReport: jest.fn(),
     resolveReport: jest.fn(),
     dismissReport: jest.fn(),
     requestConfessionDeletion: jest.fn(),
@@ -89,6 +90,11 @@ function renderDetail(props: Partial<React.ComponentProps<typeof ReportDetail>> 
 beforeEach(() => {
   jest.clearAllMocks();
   (adminApi.getAuditLogs as jest.Mock).mockResolvedValue({ logs: [] });
+  (adminApi.claimReport as jest.Mock).mockResolvedValue({
+    reportId: mockReport.id,
+    claimToken: '5c46b470-d8bd-498f-ab64-7e918ecb6068',
+    expiresAt: '2026-12-21T16:40:00.000Z',
+  });
 });
 
 describe('ReportDetail — confession content states', () => {
@@ -207,6 +213,12 @@ describe('ReportDetail — resolve flow', () => {
     await user.click(screen.getByRole('button', { name: /^resolve$/i }));
 
     await waitFor(() => expect(onActionSuccess).toHaveBeenCalledTimes(1));
+    expect(adminApi.claimReport).toHaveBeenCalledWith(mockReport.id);
+    expect(adminApi.resolveReport).toHaveBeenCalledWith(
+      mockReport.id,
+      undefined,
+      '5c46b470-d8bd-498f-ab64-7e918ecb6068',
+    );
     expect(mockToast.success).toHaveBeenCalledWith('Report resolved.', undefined);
   });
 
@@ -280,6 +292,12 @@ describe('ReportDetail — dismiss flow', () => {
     await user.click(screen.getByRole('button', { name: /^dismiss$/i }));
 
     await waitFor(() => expect(onActionSuccess).toHaveBeenCalledTimes(1));
+    expect(adminApi.claimReport).toHaveBeenCalledWith(mockReport.id);
+    expect(adminApi.dismissReport).toHaveBeenCalledWith(
+      mockReport.id,
+      undefined,
+      '5c46b470-d8bd-498f-ab64-7e918ecb6068',
+    );
     expect(mockToast.success).toHaveBeenCalledWith('Report dismissed.', undefined);
   });
 

@@ -36,6 +36,12 @@ export interface Report {
   updatedAt: string;
 }
 
+export interface ReportClaim {
+  reportId: string;
+  claimToken: string;
+  expiresAt: string;
+}
+
 export interface AuditLog {
   id: string;
   adminId: number | null;
@@ -191,23 +197,57 @@ export const adminApi = {
     return response.data;
   },
 
-  resolveReport: async (id: string, resolutionNotes?: string) => {
+  claimReport: async (id: string): Promise<ReportClaim> => {
+    const response = await apiClient.post(
+      `/api/admin/moderation/report-queue/${id}/claim`,
+    );
+    return response.data as ReportClaim;
+  },
+
+  renewReportClaim: async (id: string, claimToken: string) => {
+    const response = await apiClient.post(
+      `/api/admin/moderation/report-queue/${id}/claim/renew`,
+      { claimToken },
+    );
+    return response.data as { reportId: string; expiresAt: string };
+  },
+
+  releaseReportClaim: async (id: string, claimToken: string) => {
+    const response = await apiClient.post(
+      `/api/admin/moderation/report-queue/${id}/claim/release`,
+      { claimToken },
+    );
+    return response.data as { reportId: string; released: true };
+  },
+
+  resolveReport: async (
+    id: string,
+    resolutionNotes: string | undefined,
+    claimToken: string,
+  ) => {
     const response = await apiClient.patch(`/api/admin/reports/${id}/resolve`, {
       resolutionNotes,
+      claimToken,
     });
     return response.data;
   },
 
-  dismissReport: async (id: string, notes?: string) => {
+  dismissReport: async (id: string, notes: string | undefined, claimToken: string) => {
     const response = await apiClient.patch(`/api/admin/reports/${id}/dismiss`, {
       resolutionNotes: notes,
+      claimToken,
     });
     return response.data;
   },
 
-  bulkResolveReports: async (reportIds: string[], notes?: string) => {
+  bulkResolveReports: async (
+    reportIds: string[],
+    claims: Array<{ reportId: string; claimToken: string }>,
+    notes?: string,
+  ) => {
     const response = await apiClient.patch('/api/admin/reports/bulk-resolve', {
       reportIds,
+      claims,
       notes,
     });
     return response.data;

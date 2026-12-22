@@ -299,6 +299,7 @@ export class AdminController {
       dto.resolutionNotes || null,
       dto.templateId,
       req,
+      dto.claimToken,
     );
   }
 
@@ -321,6 +322,7 @@ export class AdminController {
       adminId,
       dto.resolutionNotes || null,
       req,
+      dto.claimToken,
     );
   }
 
@@ -353,6 +355,7 @@ export class AdminController {
       adminId,
       dto.notes || null,
       req,
+      dto.claims,
     );
   }
 

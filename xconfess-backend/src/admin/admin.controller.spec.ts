@@ -28,6 +28,7 @@ describe('AdminController', () => {
   let controller: AdminController;
   let adminService: AdminService;
   let moderationService: ModerationService;
+  const claimToken = '5c46b470-d8bd-498f-ab64-7e918ecb6068';
 
   const mockAdminService = {
     getReports: jest.fn(),
@@ -167,7 +168,7 @@ describe('AdminController', () => {
       const req = { user: { userId: '1' } } as any;
       const result = await controller.resolveReport(
         '1',
-        { resolutionNotes: 'test' },
+        { resolutionNotes: 'test', claimToken },
         1,
         req,
       );
@@ -178,6 +179,7 @@ describe('AdminController', () => {
         'test',
         undefined,
         req,
+        claimToken,
       );
     });
   });
@@ -189,12 +191,18 @@ describe('AdminController', () => {
         status: 'dismissed',
       });
       const req = { user: { userId: '2' } } as any;
-      await controller.dismissReport('1', { resolutionNotes: 'nope' }, 2, req);
+      await controller.dismissReport(
+        '1',
+        { resolutionNotes: 'nope', claimToken },
+        2,
+        req,
+      );
       expect(adminService.dismissReport).toHaveBeenCalledWith(
         '1',
         2,
         'nope',
         req,
+        claimToken,
       );
     });
   });
@@ -204,11 +212,18 @@ describe('AdminController', () => {
       mockAdminService.bulkResolveReports.mockResolvedValue(3);
       const req = { user: { userId: '1' } } as any;
       const res = await controller.bulkResolveReports(
-        { reportIds: ['a', 'b', 'c'] } as any,
+        { reportIds: ['a', 'b', 'c'], claims: [] } as any,
         1,
         req,
       );
       expect(res).toEqual(3);
+      expect(mockAdminService.bulkResolveReports).toHaveBeenCalledWith(
+        ['a', 'b', 'c'],
+        1,
+        null,
+        req,
+        [],
+      );
     });
   });
 
@@ -452,14 +467,14 @@ describe('AdminController', () => {
         case 'POST/admin/reports/:id/resolve':
           return controller.resolveReport(
             objectId,
-            { resolutionNotes: 'matrix' },
+            { resolutionNotes: 'matrix', claimToken },
             1,
             req,
           );
         case 'POST/admin/reports/:id/dismiss':
           return controller.dismissReport(
             objectId,
-            { resolutionNotes: 'matrix' },
+            { resolutionNotes: 'matrix', claimToken },
             1,
             req,
           );
@@ -570,6 +585,7 @@ describe('AdminController', () => {
                 'matrix',
                 undefined,
                 expect.any(Object),
+                claimToken,
               );
               break;
             case 'POST/admin/reports/:id/dismiss':
@@ -578,6 +594,7 @@ describe('AdminController', () => {
                 1,
                 'matrix',
                 expect.any(Object),
+                claimToken,
               );
               break;
             case 'POST/admin/users/:id/ban':
@@ -607,7 +624,7 @@ describe('AdminController', () => {
       const req = buildReq('admin', substitutedId);
       await controller.resolveReport(
         substitutedId,
-        { resolutionNotes: 'matrix' },
+        { resolutionNotes: 'matrix', claimToken },
         1,
         req,
       );
@@ -617,6 +634,7 @@ describe('AdminController', () => {
         'matrix',
         undefined,
         expect.any(Object),
+        claimToken,
       );
     });
 

@@ -89,6 +89,17 @@ Unknown sessions return `404`, expired sessions return `410`, and duplicate
 reviewer decisions return `409`. Do not submit live reporter content or
 identifiers to this workflow.
 
+## Report queue claims
+
+Report queue items use a 5-minute lease. A moderator claims an available
+pending report before making a decision. A claim can be renewed in 5-minute
+increments, up to 15 minutes from the original claim time; expired claims must
+be reacquired. Claims are serialized by locking the report row, and their
+opaque token fences off stale browser sessions even if the same moderator later
+reclaims the item. Resolve, dismiss, bulk-resolve, renew, and release operations
+require the current claim token. Claim tokens are omitted from ordinary report
+responses, and only the owning moderator can release a claim.
+
 ## Code References
 
 - State machine logic: `src/moderation/moderation-state-machine.ts`

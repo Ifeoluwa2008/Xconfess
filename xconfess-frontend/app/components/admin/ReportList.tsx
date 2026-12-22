@@ -45,7 +45,39 @@ export default function ReportList() {
   });
 
   const bulkResolveMutation = useMutation({
-    mutationFn: ({ ids }: { ids: string[] }) => adminApi.bulkResolveReports(ids),
+    mutationFn: async ({ ids }: { ids: string[] }) => {
+      const results = await Promise.allSettled(
+        ids.map(async (reportId) => {
+          const claim = await adminApi.claimReport(reportId);
+          return { reportId, claimToken: claim.claimToken };
+        }),
+      );
+      const claims = results.flatMap((result) =>
+        result.status === "fulfilled" ? [result.value] : [],
+      );
+      const claimFailure = results.find(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      if (claimFailure) {
+        const releases = await Promise.allSettled(
+          claims.map(({ reportId, claimToken }) =>
+            adminApi.releaseReportClaim(reportId, claimToken),
+          ),
+        );
+        const releaseFailures = releases.flatMap((result) =>
+          result.status === "rejected" ? [result.reason] : [],
+        );
+        if (releaseFailures.length > 0) {
+          throw new AggregateError(
+            [claimFailure.reason, ...releaseFailures],
+            "Unable to acquire all report claims or release the partial claims",
+          );
+        }
+        throw claimFailure.reason;
+      }
+
+      return adminApi.bulkResolveReports(ids, claims);
+    },
     onMutate: async ({ ids }) => {
       await queryClient.cancelQueries({ queryKey: queryKeys.admin.reports.all() });
       const snapshots = queryClient.getQueriesData({ queryKey: queryKeys.admin.reports.all() });

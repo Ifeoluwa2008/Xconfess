@@ -35,7 +35,10 @@ import { RequestUser } from '../../auth/interfaces/jwt-payload.interface';
 import { ModerationAccessGrantGuard } from '../../auth/guards/moderation-access-grant.guard';
 import { RequireModerationAccessGrant } from '../../auth/guards/moderation-access-grant.decorator';
 import { BulkResolveDto } from '../dto/bulk-resolve.dto';
-import { ResolveReportDto } from '../dto/resolve-report.dto';
+import {
+  ReportClaimTokenDto,
+  ResolveReportDto,
+} from '../dto/resolve-report.dto';
 import { ReportStatus, ReportType } from '../entities/report.entity';
 
 type AuthenticatedRequest = Request & { user?: RequestUser };
@@ -140,6 +143,44 @@ export class ModerationGovernanceController {
     return this.adminService.getReportById(id);
   }
 
+  @Post('report-queue/:id/claim')
+  @RequireCapability(CAPABILITY_MODERATE_CONTENT)
+  @UseGuards(ModerationAccessGrantGuard)
+  @RequireModerationAccessGrant()
+  @ApiOperation({ summary: 'Claim an available report for a bounded lease' })
+  claimReport(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @GetUser('id') actorId: number,
+  ) {
+    return this.adminService.claimReport(id, actorId);
+  }
+
+  @Post('report-queue/:id/claim/renew')
+  @RequireCapability(CAPABILITY_MODERATE_CONTENT)
+  @UseGuards(ModerationAccessGrantGuard)
+  @RequireModerationAccessGrant()
+  @ApiOperation({ summary: 'Renew an active report claim within its time bound' })
+  renewReportClaim(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() dto: ReportClaimTokenDto,
+    @GetUser('id') actorId: number,
+  ) {
+    return this.adminService.renewReportClaim(id, actorId, dto.claimToken);
+  }
+
+  @Post('report-queue/:id/claim/release')
+  @RequireCapability(CAPABILITY_MODERATE_CONTENT)
+  @UseGuards(ModerationAccessGrantGuard)
+  @RequireModerationAccessGrant()
+  @ApiOperation({ summary: 'Release a claim owned by the calling reviewer' })
+  releaseReportClaim(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() dto: ReportClaimTokenDto,
+    @GetUser('id') actorId: number,
+  ) {
+    return this.adminService.releaseReportClaim(id, actorId, dto.claimToken);
+  }
+
   @Patch('report-queue/:id/resolve')
   @RequireCapability(CAPABILITY_MODERATE_CONTENT)
   @UseGuards(ModerationAccessGrantGuard)
@@ -157,6 +198,7 @@ export class ModerationGovernanceController {
       dto.resolutionNotes ?? null,
       dto.templateId,
       request,
+      dto.claimToken,
     );
   }
 
@@ -176,6 +218,7 @@ export class ModerationGovernanceController {
       actorId,
       dto.resolutionNotes ?? null,
       request,
+      dto.claimToken,
     );
   }
 
@@ -194,6 +237,7 @@ export class ModerationGovernanceController {
       actorId,
       dto.notes ?? null,
       request,
+      dto.claims,
     );
   }
 

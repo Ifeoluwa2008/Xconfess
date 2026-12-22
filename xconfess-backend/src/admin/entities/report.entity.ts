@@ -91,6 +91,18 @@ export class Report {
   @Column({ name: 'template_id', type: 'int', nullable: true })
   templateId: number | null;
 
+  @Column({ name: 'claimed_by', type: 'int', nullable: true })
+  claimedBy: number | null;
+
+  @Column({ name: 'claim_started_at', type: 'timestamptz', nullable: true })
+  claimStartedAt: Date | null;
+
+  @Column({ name: 'claim_expires_at', type: 'timestamptz', nullable: true })
+  claimExpiresAt: Date | null;
+
+  @Column({ name: 'claim_token', type: 'uuid', nullable: true, select: false })
+  claimToken: string | null;
+
   @Column({
     name: 'idempotency_key',
     type: 'varchar',
