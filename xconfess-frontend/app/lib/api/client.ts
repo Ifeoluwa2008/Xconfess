@@ -175,6 +175,14 @@ export interface DataExportHistoryResponse {
 	history: DataExportHistoryItem[];
 }
 
+export interface DataExportPreview {
+	previewedAt: string;
+	sections: Record<string, number>;
+	estimatedRecordCount: number;
+	estimatedSizeBytes: number;
+	notice: string;
+}
+
 export const dataExportApi = {
 	async getHistory() {
 		const response = await apiClient.get<DataExportHistoryResponse>("/api/data-export/history");
@@ -185,6 +193,11 @@ export const dataExportApi = {
 		const response = await apiClient.post<{ requestId: string; status: string }>(
 			"/api/data-export/request",
 		);
+		return response.data;
+	},
+
+	async previewExport() {
+		const response = await apiClient.get<DataExportPreview>("/api/data-export/preview");
 		return response.data;
 	},
 

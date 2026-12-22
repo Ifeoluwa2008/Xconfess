@@ -48,6 +48,17 @@ export class DataExportController {
 
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
+  @Get('preview')
+  @ApiOperation({
+    summary: 'Preview export sections and estimated size without creating a job',
+  })
+  @ApiResponse({ status: 200, description: 'Metadata-only export preview.' })
+  async previewExport(@Req() req: any) {
+    return this.exportService.previewExport(String(req.user.id));
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @Get('history')
   @ApiOperation({ summary: 'Get export request history for current user' })
   @ApiResponse({ status: 200, description: 'Export history.' })
@@ -107,6 +118,7 @@ export class DataExportController {
   @ApiQuery({ name: 'expires', description: 'Expiration timestamp' })
   @ApiQuery({ name: 'signature', description: 'HMAC signature' })
   @ApiQuery({ name: 'chunk', required: false, description: 'Chunk index for multi-part downloads' })
+  @ApiQuery({ name: 'manifestChecksum', required: false, description: 'Checksum binding a chunk URL to its export manifest' })
   @ApiQuery({ name: 'token', required: false, description: 'One-time download token' })
   @ApiResponse({ status: 200, description: 'File stream or chunk metadata.' })
   @ApiResponse({ status: 410, description: 'Download link expired.' })
@@ -118,10 +130,11 @@ export class DataExportController {
     @Query('chunk') chunk: string | undefined,
     @Query('token') token: string | undefined,
     @Res() res: Response,
+    @Query('manifestChecksum') manifestChecksum?: string,
   ) {
     // 1. Check Expiration — 410 Gone for expired links (stable error shape)
-    const expiresMs = parseInt(expires);
-    if (isNaN(expiresMs) || Date.now() > expiresMs) {
+    const expiresMs = /^\d+$/.test(expires) ? Number(expires) : NaN;
+    if (!Number.isSafeInteger(expiresMs) || Date.now() > expiresMs) {
       throw new GoneException({
         statusCode: 410,
         error: 'Gone',
@@ -132,7 +145,14 @@ export class DataExportController {
 
     // 2. Verify Signature
     const secret = this.configService.get<string>('app.appSecret', '');
-    const chunkIndex = chunk !== undefined ? parseInt(chunk) : undefined;
+    const chunkIndex =
+      chunk !== undefined && /^\d+$/.test(chunk) ? Number(chunk) : undefined;
+    if (chunk !== undefined && chunkIndex === undefined) {
+      throw new BadRequestException('Invalid chunk index.');
+    }
+    if (chunkIndex !== undefined && !manifestChecksum) {
+      throw new UnauthorizedException('Invalid download link.');
+    }
 
     if (!userId || !signature) {
       if (chunkIndex === undefined) {
@@ -151,7 +171,7 @@ export class DataExportController {
 
     const dataToVerify =
       chunkIndex !== undefined
-        ? `${id}:${userId}:${chunkIndex}:${expires}`
+        ? `${id}:${userId}:${chunkIndex}:${expires}:${manifestChecksum}`
         : `${id}:${userId}:${expires}:${token}`;
 
     const expectedSignature = crypto
@@ -191,11 +211,14 @@ export class DataExportController {
 
     // 4. Fetch from Service
     if (chunkIndex !== undefined) {
-      const exportChunk = await this.exportService.getExportChunk(
-        id,
-        userId,
-        chunkIndex,
-      );
+      const exportChunk = manifestChecksum
+        ? await this.exportService.getExportChunk(
+            id,
+            userId,
+            chunkIndex,
+            manifestChecksum,
+          )
+        : await this.exportService.getExportChunk(id, userId, chunkIndex);
       if (!exportChunk) throw new NotFoundException('Chunk not found.');
 
       res.set({
@@ -203,6 +226,7 @@ export class DataExportController {
         'Content-Disposition': `attachment; filename="xconfess-data-${userId}-part${chunkIndex + 1}.zip"`,
         'Content-Length': exportChunk.chunkSize,
         'X-Chunk-Checksum': exportChunk.checksum,
+        'X-Export-Manifest-Checksum': manifestChecksum,
       });
       return res.send(exportChunk.fileData);
     }
@@ -214,17 +238,13 @@ export class DataExportController {
     }
 
     if (exportReq.isChunked) {
-      const downloadUrls = await Promise.all(
-        Array.from({ length: exportReq.chunkCount }, (_, i) =>
-          this.exportService.generateSignedDownloadUrl(id, userId, i),
-        ),
+      const manifest = await this.exportService.getChunkDownloadManifest(
+        id,
+        userId,
       );
       return res.json({
         message: 'This export is multi-part.',
-        chunkCount: exportReq.chunkCount,
-        totalSize: exportReq.totalSize,
-        checksum: exportReq.combinedChecksum,
-        downloadUrls,
+        ...manifest,
       });
     }
 

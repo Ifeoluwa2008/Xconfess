@@ -1,11 +1,12 @@
-﻿import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, LessThan, In } from 'typeorm';
-import { ExportRequest } from './entities/export-request.entity';
-import { ExportChunk } from './entities/export-chunk.entity';
+import { In, LessThan, Repository } from 'typeorm';
 import { AuditLogService } from '../audit-log/audit-log.service';
+import { ExportChunk } from './entities/export-chunk.entity';
+import { ExportCleanupCheckpoint } from './entities/export-cleanup-checkpoint.entity';
+import { ExportRequest } from './entities/export-request.entity';
 
 export interface RetentionPolicyConfig {
   retentionDays: number;
@@ -13,7 +14,10 @@ export interface RetentionPolicyConfig {
   dryRun: boolean;
 }
 
-type CleanupCandidate = Pick<ExportRequest, 'id' | 'status' | 'createdAt'>;
+interface CleanupCandidate {
+  id: string;
+  status: string;
+}
 
 export interface CleanupRunResult {
   dryRun: boolean;
@@ -22,12 +26,16 @@ export interface CleanupRunResult {
   eligibleCount: number;
   expiredCount: number;
   chunkCount: number;
+  orphanChunkCount: number;
+  batchCount: number;
   statusCounts: Record<string, number>;
   requestIds: string[];
   omittedRequestIds: number;
 }
 
-const CLEANUP_ELIGIBLE_STATUSES = ['PENDING', 'PROCESSING', 'READY', 'FAILED'];
+const EXPORTS_CHECKPOINT = 'expired-exports';
+const ORPHANS_CHECKPOINT = 'orphan-chunks';
+const ARTIFACT_STATUSES = ['EXPIRED', 'CANCELLED'];
 
 @Injectable()
 export class DataCleanupService {
@@ -35,10 +43,16 @@ export class DataCleanupService {
   private readonly retentionDays: number;
   private readonly auditCleanupActions: boolean;
   private readonly configuredDryRun: boolean;
+  private readonly batchSize: number;
+  private readonly downloadTtlMs: number;
 
   constructor(
-    @InjectRepository(ExportRequest) private repo: Repository<ExportRequest>,
-    @InjectRepository(ExportChunk) private chunkRepo: Repository<ExportChunk>,
+    @InjectRepository(ExportRequest)
+    private readonly repo: Repository<ExportRequest>,
+    @InjectRepository(ExportChunk)
+    private readonly chunkRepo: Repository<ExportChunk>,
+    @InjectRepository(ExportCleanupCheckpoint)
+    private readonly checkpointRepo: Repository<ExportCleanupCheckpoint>,
     private readonly configService: ConfigService,
     private readonly auditLogService: AuditLogService,
   ) {
@@ -54,12 +68,14 @@ export class DataCleanupService {
       'export.dryRun',
       false,
     );
-  }
-
-  private getRetentionCutoff(): Date {
-    const cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() - this.retentionDays);
-    return cutoff;
+    this.batchSize = this.configService.get<number>(
+      'export.cleanupBatchSize',
+      100,
+    );
+    this.downloadTtlMs = this.configService.get<number>(
+      'app.exportDownloadTtlMs',
+      24 * 60 * 60 * 1000,
+    );
   }
 
   @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
@@ -67,126 +83,239 @@ export class DataCleanupService {
     return this.runCleanup(this.configuredDryRun);
   }
 
-  /**
-   * Run the retention-cleanup sweep. Pass dryRun=true to compute and
-   * report what WOULD be deleted without making any changes.
-   */
   async runCleanup(dryRun = this.configuredDryRun): Promise<CleanupRunResult> {
-    const cutoff = this.getRetentionCutoff();
-    let eligibleExports: CleanupCandidate[] = [];
+    const now = new Date();
+    const retentionCutoff = new Date(now.getTime() - this.retentionDays * 86400000);
+    const downloadCutoff = new Date(now.getTime() - this.downloadTtlMs);
+    const summary: CleanupRunResult = {
+      dryRun,
+      retentionDays: this.retentionDays,
+      cutoff: retentionCutoff.toISOString(),
+      eligibleCount: 0,
+      expiredCount: 0,
+      chunkCount: 0,
+      orphanChunkCount: 0,
+      batchCount: 0,
+      statusCounts: {},
+      requestIds: [],
+      omittedRequestIds: 0,
+    };
 
     this.logger.log(
-      `Starting ${dryRun ? 'DRY-RUN ' : ''}export retention cleanup. Retaining exports created after ${cutoff.toISOString()} (${this.retentionDays} days)`,
+      `Starting ${dryRun ? 'DRY-RUN ' : ''}export cleanup with bounded batches of ${this.batchSize}.`,
     );
 
     try {
-      eligibleExports = await this.repo.find({
-        where: {
-          createdAt: LessThan(cutoff),
-          status: In(CLEANUP_ELIGIBLE_STATUSES),
-        },
-        select: ['id', 'status', 'createdAt'],
-      });
-
-      const requestIds = eligibleExports.map((e) => e.id);
-      let chunkCount = 0;
-
-      if (requestIds.length > 0) {
-        chunkCount = await this.chunkRepo.count({
-          where: { exportRequestId: In(requestIds) },
-        });
-      }
-
-      let expiredCount = 0;
-
-      if (eligibleExports.length === 0) {
-        this.logger.log(
-          `No expired exports found to clean up. ${this.formatCleanupSummary(eligibleExports, cutoff, chunkCount)}`,
-        );
-      } else if (dryRun) {
-        this.logger.log(
-          `[DRY-RUN] Found ${eligibleExports.length} expired export request(s) and ${chunkCount} chunk(s) that WOULD be cleaned up. ${this.formatCleanupSummary(eligibleExports, cutoff, chunkCount)}`,
-        );
-      } else {
-        this.logger.log(
-          `Found ${eligibleExports.length} expired export request(s) eligible for cleanup. ${this.formatCleanupSummary(eligibleExports, cutoff, chunkCount)}`,
-        );
-
-        if (requestIds.length > 0) {
-          await this.chunkRepo.delete({ exportRequestId: In(requestIds) });
-        }
-
-        const result = await this.repo.update(
-          {
-            createdAt: LessThan(cutoff),
-            status: In(CLEANUP_ELIGIBLE_STATUSES),
-          },
-          {
-            fileData: null,
-            status: 'EXPIRED',
-            expiredAt: new Date(),
-            downloadTokenHash: null,
-          },
-        );
-
-        expiredCount = result.affected ?? 0;
-
-        this.logger.log(
-          `Expired ${expiredCount} export request(s) and removed ${chunkCount} chunk(s). ${this.formatCleanupSummary(eligibleExports, cutoff, chunkCount)}`,
-        );
-      }
-
-      const summary = this.buildSummary(
-        eligibleExports,
-        cutoff,
-        chunkCount,
-        expiredCount,
-        dryRun,
+      await this.processExpiredExports(
+        summary,
+        retentionCutoff,
+        downloadCutoff,
+      );
+      await this.processOrphanChunks(summary);
+      summary.omittedRequestIds = Math.max(
+        summary.eligibleCount - summary.requestIds.length,
+        0,
       );
 
       if (this.auditCleanupActions) {
         await this.logCleanupAuditSummary(summary);
       }
 
+      this.logger.log(
+        `Export cleanup complete: eligible=${summary.eligibleCount} expired=${summary.expiredCount} chunks=${summary.chunkCount} orphanChunks=${summary.orphanChunkCount} batches=${summary.batchCount} dryRun=${dryRun}`,
+      );
       return summary;
     } catch (error) {
       this.logger.error(
-        `Export ${dryRun ? 'dry-run ' : ''}cleanup failed: ${
-          error instanceof Error ? error.message : 'Unknown error'
-        }. ${this.formatCleanupSummary(eligibleExports, cutoff, 0)}`,
+        `Export cleanup failed: ${error instanceof Error ? error.message : 'Unknown error'}. eligible=${summary.eligibleCount} expired=${summary.expiredCount} chunks=${summary.chunkCount} orphanChunks=${summary.orphanChunkCount} batches=${summary.batchCount}`,
       );
       throw error;
     }
   }
 
-  private buildSummary(
-    exports: CleanupCandidate[],
-    cutoff: Date,
-    chunkCount: number,
-    expiredCount: number,
-    dryRun: boolean,
-  ): CleanupRunResult {
-    const statusCounts = exports.reduce<Record<string, number>>(
-      (counts, exportRecord) => ({
-        ...counts,
-        [exportRecord.status]: (counts[exportRecord.status] ?? 0) + 1,
-      }),
-      {},
-    );
-    const requestIds = exports.map((e) => e.id).slice(0, 10);
-    const omittedRequestIds = Math.max(exports.length - requestIds.length, 0);
+  private async processExpiredExports(
+    summary: CleanupRunResult,
+    retentionCutoff: Date,
+    downloadCutoff: Date,
+  ): Promise<void> {
+    const checkpoint = await this.getCheckpoint(EXPORTS_CHECKPOINT);
+    let cursor = summary.dryRun ? null : checkpoint?.lastProcessedId ?? null;
 
+    while (true) {
+      const candidates = await this.repo
+        .createQueryBuilder('export')
+        .select([
+          'export.id',
+          'export.status',
+          'export.isChunked',
+          'export.chunkCount',
+        ])
+        .where(
+          `((export.status = 'READY' AND export."createdAt" < :downloadCutoff)
+            OR (export.status = 'FAILED' AND export."createdAt" < :retentionCutoff)
+            OR (export.status IN (:...artifactStatuses)
+              AND (export."createdAt" < :retentionCutoff
+                OR export.isChunked = true
+                OR export.chunkCount > 0
+                OR export.fileData IS NOT NULL)))`,
+          { downloadCutoff, retentionCutoff, artifactStatuses: ARTIFACT_STATUSES },
+        )
+        .andWhere(cursor ? 'export.id > :cursor' : '1 = 1', { cursor })
+        .orderBy('export.id', 'ASC')
+        .take(this.batchSize)
+        .getMany();
+
+      if (candidates.length === 0) {
+        if (!summary.dryRun && checkpoint) {
+          await this.saveCheckpoint(checkpoint, null);
+        }
+        break;
+      }
+
+      const ids = candidates.map(({ id }) => id);
+      const storedChunkCount = await this.chunkRepo.count({
+        where: { exportRequestId: In(ids) },
+      });
+      summary.eligibleCount += candidates.length;
+      summary.chunkCount += storedChunkCount;
+      this.addCandidatesToSummary(summary, candidates);
+
+      if (!summary.dryRun) {
+        for (const candidate of candidates) {
+          let canDelete = ARTIFACT_STATUSES.includes(candidate.status);
+          if (candidate.status === 'READY' || candidate.status === 'FAILED') {
+            const cutoff =
+              candidate.status === 'READY' ? downloadCutoff : retentionCutoff;
+            const claim = await this.repo.update(
+              {
+                id: candidate.id,
+                status: candidate.status,
+                createdAt: LessThan(cutoff),
+              },
+              {
+                status: 'EXPIRED',
+                expiredAt: new Date(),
+                downloadTokenHash: null,
+              },
+            );
+            canDelete = (claim.affected ?? 0) === 1;
+          }
+
+          if (!canDelete) continue;
+
+          await this.chunkRepo.delete({ exportRequestId: candidate.id });
+          const cleared = await this.repo.update(
+            { id: candidate.id, status: In(ARTIFACT_STATUSES) },
+            this.clearedArtifactFields(),
+          );
+          summary.expiredCount += cleared.affected ?? 0;
+        }
+
+        await this.saveCheckpoint(
+          checkpoint ?? (await this.getCheckpoint(EXPORTS_CHECKPOINT, true)),
+          candidates[candidates.length - 1].id,
+        );
+        cursor = candidates[candidates.length - 1].id;
+      } else {
+        cursor = candidates[candidates.length - 1].id;
+      }
+      summary.batchCount += 1;
+    }
+  }
+
+  private async processOrphanChunks(
+    summary: CleanupRunResult,
+  ): Promise<void> {
+    const checkpoint = await this.getCheckpoint(ORPHANS_CHECKPOINT);
+    let cursor = summary.dryRun ? null : checkpoint?.lastProcessedId ?? null;
+
+    while (true) {
+      const chunks = await this.chunkRepo
+        .createQueryBuilder('chunk')
+        .leftJoin('chunk.exportRequest', 'export')
+        .select(['chunk.id'])
+        .where('export.id IS NULL')
+        .andWhere(cursor ? 'chunk.id > :cursor' : '1 = 1', { cursor })
+        .orderBy('chunk.id', 'ASC')
+        .take(this.batchSize)
+        .getMany();
+
+      if (chunks.length === 0) {
+        if (!summary.dryRun && checkpoint) {
+          await this.saveCheckpoint(checkpoint, null);
+        }
+        break;
+      }
+
+      summary.orphanChunkCount += chunks.length;
+      if (!summary.dryRun) {
+        const chunkIds = chunks.map((chunk) => chunk.id);
+        await this.chunkRepo.delete({ id: In(chunkIds) });
+        await this.saveCheckpoint(
+          checkpoint ?? (await this.getCheckpoint(ORPHANS_CHECKPOINT, true)),
+          chunks[chunks.length - 1].id,
+        );
+        cursor = chunks[chunks.length - 1].id;
+      } else {
+        cursor = chunks[chunks.length - 1].id;
+      }
+      summary.batchCount += 1;
+    }
+  }
+
+  private clearedArtifactFields(): Partial<ExportRequest> {
     return {
-      dryRun,
-      retentionDays: this.retentionDays,
-      cutoff: cutoff.toISOString(),
-      eligibleCount: exports.length,
-      expiredCount,
-      chunkCount,
-      statusCounts,
-      requestIds,
-      omittedRequestIds,
+      fileData: null,
+      isChunked: false,
+      chunkCount: 0,
+      totalSize: '0',
+      combinedChecksum: null,
+      manifestChecksum: null,
+      downloadTokenHash: null,
     };
+  }
+
+  private addCandidatesToSummary(
+    summary: CleanupRunResult,
+    candidates: CleanupCandidate[],
+  ): void {
+    for (const candidate of candidates) {
+      summary.statusCounts[candidate.status] =
+        (summary.statusCounts[candidate.status] ?? 0) + 1;
+      if (summary.requestIds.length < 10) {
+        summary.requestIds.push(candidate.id);
+      }
+    }
+  }
+
+  private async getCheckpoint(
+    checkpointName: string,
+    create = false,
+  ): Promise<ExportCleanupCheckpoint> {
+    const checkpoint = await this.checkpointRepo.findOne({
+      where: { checkpointName },
+    });
+    if (checkpoint) return checkpoint;
+    if (!create) {
+      return this.checkpointRepo.create({
+        checkpointName,
+        lastProcessedId: null,
+      });
+    }
+    return this.checkpointRepo.save(
+      this.checkpointRepo.create({
+        checkpointName,
+        lastProcessedId: null,
+      }),
+    );
+  }
+
+  private async saveCheckpoint(
+    checkpoint: ExportCleanupCheckpoint,
+    lastProcessedId: string | null,
+  ): Promise<void> {
+    checkpoint.lastProcessedId = lastProcessedId;
+    await this.checkpointRepo.save(checkpoint);
   }
 
   private async logCleanupAuditSummary(
@@ -201,44 +330,18 @@ export class DataCleanupService {
           eligibleCount: summary.eligibleCount,
           expiredCount: summary.expiredCount,
           chunkCount: summary.chunkCount,
+          orphanChunkCount: summary.orphanChunkCount,
+          batchCount: summary.batchCount,
           statusCounts: summary.statusCounts,
           requestIds: summary.requestIds,
           omittedRequestIds: summary.omittedRequestIds,
         },
       });
-    } catch (auditError) {
+    } catch (error) {
       this.logger.warn(
-        `Failed to log export retention cleanup audit summary: ${auditError instanceof Error ? auditError.message : 'Unknown error'}`,
+        `Failed to log export cleanup audit summary: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
-  }
-
-  private formatCleanupSummary(
-    exports: CleanupCandidate[],
-    cutoff: Date,
-    chunkCount: number,
-  ): string {
-    const statusCounts = exports.reduce<Record<string, number>>(
-      (counts, exportRecord) => ({
-        ...counts,
-        [exportRecord.status]: (counts[exportRecord.status] ?? 0) + 1,
-      }),
-      {},
-    );
-    const requestIds = exports
-      .map((exportRecord) => exportRecord.id)
-      .slice(0, 10);
-    const omittedRequestIds = Math.max(exports.length - requestIds.length, 0);
-
-    return [
-      `retentionDays=${this.retentionDays}`,
-      `cutoff=${cutoff.toISOString()}`,
-      `eligibleCount=${exports.length}`,
-      `chunkCount=${chunkCount}`,
-      `statusCounts=${JSON.stringify(statusCounts)}`,
-      `requestIds=${JSON.stringify(requestIds)}`,
-      `omittedRequestIds=${omittedRequestIds}`,
-    ].join(' ');
   }
 
   async getRetentionPolicy(): Promise<RetentionPolicyConfig> {

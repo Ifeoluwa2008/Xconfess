@@ -526,6 +526,7 @@ export const envValidationSchema = Joi.object({
   EXPORT_RETENTION_DAYS: Joi.number().min(1).default(7),
   EXPORT_AUDIT_CLEANUP_ACTIONS: Joi.string().valid('true', 'false').default('true'),
   EXPORT_CLEANUP_DRY_RUN: Joi.string().valid('true', 'false').default('false'),
+  EXPORT_CLEANUP_BATCH_SIZE: Joi.number().integer().min(1).max(1000).default(100),
 
   // â”€â”€ DLQ automatic replay (optional) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   DLQ_AUTO_REPLAY_ENABLED: Joi.string().valid('true', 'false').default('false'),

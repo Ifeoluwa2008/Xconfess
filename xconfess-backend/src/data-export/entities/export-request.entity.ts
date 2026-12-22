@@ -33,6 +33,15 @@ export class ExportRequest {
   @Column({ type: 'varchar', length: 64, nullable: true })
   combinedChecksum!: string; // SHA-256 of the concatenated chunks
 
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  manifestChecksum!: string | null;
+
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  schemaVersion!: string | null;
+
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  generationVersion!: string | null;
+
   /** Hash of privacy-relevant user state when this snapshot was generated. */
   @Column({ type: 'varchar', length: 64, nullable: true })
   privacySnapshotVersion!: string | null;

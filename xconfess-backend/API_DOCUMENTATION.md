@@ -390,7 +390,20 @@ The following list matches active `@Controller(...)` + method decorators.
 | GET | `/api/confessions/:id/tips` |
 | GET | `/api/confessions/:id/tips/stats` |
 | POST | `/api/confessions/:id/tips/verify` |
+| GET | `/api/data-export/preview` |
+| POST | `/api/data-export/request` |
+| GET | `/api/data-export/history` |
+| GET | `/api/data-export/:id/status` |
+| POST | `/api/data-export/:id/redownload` |
+| POST | `/api/data-export/:id/cancel` |
 | GET | `/api/data-export/download/:id` |
+
+`GET /api/data-export/preview` requires the user's JWT and returns only
+per-section counts plus an approximate size; it does not create an export job.
+Chunked download bootstrap responses include versioned schema metadata,
+per-chunk SHA-256 checksums, and manifest-bound expiring URLs. See the [data
+export retention contract](../docs/data-export-retention.md) for resume and
+integrity behavior.
 
 ### Moderation policy impact approval
 

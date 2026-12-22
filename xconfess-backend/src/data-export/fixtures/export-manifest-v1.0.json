@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "1.0",
+  "files": [
+    {
+      "name": "complete_data.json",
+      "source": "user-owned application records",
+      "fields": [
+        {
+          "name": "userId",
+          "type": "string",
+          "nullable": false,
+          "description": "Synthetic legacy account identifier"
+        }
+      ]
+    },
+    {
+      "name": "confessions.csv",
+      "source": "user-owned confession records",
+      "fields": []
+    }
+  ]
+}
