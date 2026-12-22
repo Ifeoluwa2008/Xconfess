@@ -300,6 +300,7 @@ The following list matches active `@Controller(...)` + method decorators.
 | GET | `/api/confessions` |
 | GET | `/api/confessions/search` |
 | GET | `/api/confessions/search/fulltext` |
+| GET | `/api/confessions/search/discovery/facets` |
 | GET | `/api/confessions/trending/top` |
 | GET | `/api/confessions/tags` |
 | GET | `/api/confessions/tags/:tag` |

@@ -518,7 +518,7 @@ export class SearchDiscoveryService {
        ORDER BY count DESC
        LIMIT $1`,
       [safeLimit],
-    ).catch(() => []);
+    );
 
     const facets = (rawCounts || []).map((row: any) => ({
       topic: row.topic,

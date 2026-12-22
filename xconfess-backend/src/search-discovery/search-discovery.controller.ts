@@ -25,13 +25,13 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RequestCost, COST } from '../common/guards/cost-throttler.guard';
 
 @ApiTags('Search Discovery')
-@ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
 @Controller('confessions/search/discovery')
 export class SearchDiscoveryController {
   constructor(private readonly service: SearchDiscoveryService) {}
 
   @Get()
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @RequestCost(COST.MEDIUM) // full-text search + filtering is more expensive than a simple read
   @ApiOperation({ summary: 'Execute full text search with filters and highlighting' })
   async executeSearch(
@@ -52,30 +52,40 @@ export class SearchDiscoveryController {
   }
 
   @Post('presets')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({ summary: 'Save a search preset' })
   savePreset(@Req() req: any, @Body() dto: CreateSavedSearchDto) {
     return this.service.savePreset(req.user.id, dto);
   }
 
   @Get('presets')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({ summary: 'List saved search presets' })
   listPresets(@Req() req: any) {
     return this.service.listPresets(req.user.id);
   }
 
   @Delete('presets/:id')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({ summary: 'Delete a search preset' })
   deletePreset(@Req() req: any, @Param('id') id: string) {
     return this.service.deletePreset(req.user.id, id);
   }
 
   @Get('history')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({ summary: 'Get recent search history' })
   getHistory(@Req() req: any) {
     return this.service.getRecentSearches(req.user.id);
   }
 
   @Get('recommendations')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({ summary: 'Get personalized recommendations with safeguards and explanations' })
   async getRecommendations(
     @Req() req: any,
@@ -88,12 +98,16 @@ export class SearchDiscoveryController {
   }
 
   @Get('preferences')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({ summary: 'Get user discovery personalization and diversity preferences' })
   getPreferences(@Req() req: any) {
     return this.service.getUserDiscoveryPreference(req.user.id);
   }
 
   @Put('preferences')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({ summary: 'Update personalization opt-out and diversity preferences' })
   updatePreferences(@Req() req: any, @Body() dto: any) {
     return this.service.updateUserDiscoveryPreference(req.user.id, dto);

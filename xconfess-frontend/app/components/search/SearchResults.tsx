@@ -7,6 +7,7 @@ import type { SearchConfession } from "@/app/lib/types/search";
 import { SkeletonCard } from "@/app/components/confession/LoadingSkeleton";
 import { cn } from "@/app/lib/utils/cn";
 import { Scale, ArrowRight, X } from "lucide-react";
+import { buildSearchQuerySuggestions } from "@/app/lib/utils/searchRecoverySuggestions";
 
 interface SearchResultsProps {
   results: SearchConfession[];
@@ -29,6 +30,9 @@ interface SearchResultsProps {
   onRetry?: () => void;
   onClearFilters?: () => void;
   onUseSuggestion?: (query: string) => void;
+  recoveryTopics?: string[];
+  recoveryTopicsError?: string | null;
+  onRetryRecoveryTopics?: () => void;
   className?: string;
   isRetrying?: boolean;
 }
@@ -48,12 +52,15 @@ export function SearchResults({
   onRetry,
   onClearFilters,
   onUseSuggestion,
+  recoveryTopics = [],
+  recoveryTopicsError,
+  onRetryRecoveryTopics,
   className,
   isRetrying = false,
 }: SearchResultsProps) {
   const router = useRouter();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const suggestions = ["confession", "secret", "relationships"];
+  const querySuggestions = buildSearchQuerySuggestions(query ?? "");
 
   const handleToggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -119,17 +126,19 @@ export function SearchResults({
 
   if (isEmpty && !isLoading) {
     return (
-      <div
+      <section
         className={cn(
           "luxury-panel flex flex-col items-center justify-center rounded-[28px] border border-dashed px-4 py-16",
           className
         )}
-        role="status"
-        aria-live="polite"
+        aria-labelledby="search-recovery-heading"
       >
-        <p className="text-center text-[var(--foreground)]">
+        <h2
+          id="search-recovery-heading"
+          className="text-center text-base font-semibold text-[var(--foreground)]"
+        >
           No confessions match your search.
-        </p>
+        </h2>
         <p className="mt-2 text-center text-sm text-[var(--secondary)]">
           {statusMeta?.partial
             ? "Results may be partial right now. Try a broader query while search catches up."
@@ -149,25 +158,65 @@ export function SearchResults({
             <button
               type="button"
               onClick={onClearFilters}
-              className="rounded-full border border-[var(--border)] bg-[var(--surface-muted)] px-4 py-2 text-sm text-[var(--secondary)] transition-colors hover:bg-[var(--surface-strong)] hover:text-[var(--foreground)]"
+              className="rounded-full border border-[var(--border)] bg-[var(--surface-muted)] px-4 py-2 text-sm text-[var(--secondary)] transition-colors hover:bg-[var(--surface-strong)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] focus-visible:ring-offset-2"
             >
               Clear filters
             </button>
           )}
         </div>
-        <div className="mt-4 flex flex-wrap justify-center gap-2">
-          {suggestions.map((suggestion) => (
-            <button
-              key={suggestion}
-              type="button"
-              onClick={() => onUseSuggestion?.(suggestion)}
-              className="rounded-full border border-[var(--border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs text-[var(--secondary)] transition-colors hover:bg-[var(--surface-strong)] hover:text-[var(--foreground)]"
-            >
-              Try &quot;{suggestion}&quot;
-            </button>
-          ))}
-        </div>
-      </div>
+        {querySuggestions.length > 0 && onUseSuggestion && (
+          <div
+            className="mt-4 flex flex-wrap justify-center gap-2"
+            role="group"
+            aria-label="Broaden your search"
+          >
+            {querySuggestions.map((suggestion) => (
+              <button
+                key={`${suggestion.label}:${suggestion.query}`}
+                type="button"
+                onClick={() => onUseSuggestion(suggestion.query)}
+                aria-label={`${suggestion.label}: ${suggestion.query}`}
+                className="rounded-full border border-[var(--border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs text-[var(--secondary)] transition-colors hover:bg-[var(--surface-strong)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] focus-visible:ring-offset-2"
+              >
+                {suggestion.label}
+              </button>
+            ))}
+          </div>
+        )}
+        {recoveryTopics.length > 0 && onUseSuggestion && (
+          <div
+            className="mt-5 flex flex-wrap justify-center gap-2"
+            role="group"
+            aria-label="Explore public topics"
+          >
+            {recoveryTopics.map((topic) => (
+              <button
+                key={topic}
+                type="button"
+                onClick={() => onUseSuggestion(topic)}
+                aria-label={`Search public topic ${topic}`}
+                className="rounded-full border border-[var(--border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs text-[var(--secondary)] transition-colors hover:bg-[var(--surface-strong)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] focus-visible:ring-offset-2"
+              >
+                {topic}
+              </button>
+            ))}
+          </div>
+        )}
+        {recoveryTopicsError && (
+          <div className="mt-4 text-center text-sm text-[var(--secondary)]" role="status">
+            <p>{recoveryTopicsError}</p>
+            {onRetryRecoveryTopics && (
+              <button
+                type="button"
+                onClick={onRetryRecoveryTopics}
+                className="mt-2 rounded-full border border-[var(--border)] px-3 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+              >
+                Retry topic suggestions
+              </button>
+            )}
+          </div>
+        )}
+      </section>
     );
   }
 

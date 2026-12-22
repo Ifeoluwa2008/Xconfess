@@ -7,7 +7,7 @@ This document specifies the architecture and test contracts implemented for issu
 ## 1. Rate-Limited Public Topic Facets for Discovery (#391)
 
 ### Overview
-Exposes bounded aggregate topic counts (`GET /confessions/search/discovery/facets`) derived exclusively from visible, non-deleted, and approved confessions.
+Exposes bounded aggregate topic counts (`GET /confessions/search/discovery/facets`) without authentication. Counts are derived exclusively from visible, non-deleted, and approved confessions. Personal discovery, saved searches, and search-history endpoints remain authenticated.
 
 ### Safeguards & Invalidation
 - **Visibility Filter**: Only includes records satisfying `isDeleted = false AND isHidden = false AND moderationStatus = 'approved'`.
