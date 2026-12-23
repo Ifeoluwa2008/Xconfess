@@ -5,6 +5,9 @@ import { EmailNotificationService } from '../services/email-notification.service
 import { NotificationType } from '../entities/notification.entity';
 import { AppLogger } from '../../logger/logger.service';
 import { QUEUE_WORKER_CONCURRENCY } from '../../config/queue-concurrency.config';
+import { NotificationDeliveryMetricsService } from '../../analytics/notification-delivery-metrics.service';
+import { CorrelationContext } from '../../common/correlation/correlation.context';
+import type { NotificationCopyLocale } from '../notification-copy';
 
 export const NOTIFICATION_QUEUE = 'notifications';
 export const NOTIFICATION_DLQ = 'notifications-dlq';
@@ -12,9 +15,11 @@ export const NOTIFICATION_DLQ = 'notifications-dlq';
 export interface NotificationJobData {
   userId: string;
   type: string; // Unified with NotificationType or string
+  locale?: NotificationCopyLocale;
   title: string;
   message: string;
   metadata?: any;
+  conversationPriority?: boolean;
   correlationId?: string;
   _meta?: {
     originalJobId: string | undefined;
@@ -38,6 +43,7 @@ export class NotificationProcessor extends WorkerHost {
     @InjectQueue(NOTIFICATION_DLQ)
     private readonly dlq: Queue<NotificationJobData>,
     private readonly appLogger: AppLogger,
+    private readonly deliveryMetrics: NotificationDeliveryMetricsService,
   ) {
     super();
   }
@@ -86,16 +92,21 @@ export class NotificationProcessor extends WorkerHost {
       );
     }
 
-    const startedAt = Date.now();
-    await this.emailNotificationService.sendEmail(job.data);
-    this.appLogger.observeTimer(
-      'notification_queue_processing_duration_ms',
-      Date.now() - startedAt,
-      {
-        queue: NOTIFICATION_QUEUE,
-        jobName: job.name,
-      },
-    );
+    const correlationId =
+      job.data.correlationId ?? CorrelationContext.getOrGenerateRequestId();
+    await CorrelationContext.run(correlationId, async () => {
+      const startedAt = Date.now();
+      await this.emailNotificationService.sendEmail(job.data);
+      await this.recordDeliveryOutcome('sent');
+      this.appLogger.observeTimer(
+        'notification_queue_processing_duration_ms',
+        Date.now() - startedAt,
+        {
+          queue: NOTIFICATION_QUEUE,
+          jobName: job.name,
+        },
+      );
+    });
   }
 
   // --------------------------------------------------------------- on:failed
@@ -129,6 +140,7 @@ export class NotificationProcessor extends WorkerHost {
     );
 
     const isExhausted = job.attemptsMade >= maxAttempts;
+    await this.recordDeliveryOutcome(isExhausted ? 'failed' : 'retried');
 
     if (!isExhausted) {
       this.appLogger.incrementCounter('notification_queue_retry_total', 1, {
@@ -166,6 +178,19 @@ export class NotificationProcessor extends WorkerHost {
           removeOnComplete: false,
           removeOnFail: false,
         },
+      );
+    }
+  }
+
+  private async recordDeliveryOutcome(
+    outcome: 'sent' | 'retried' | 'failed',
+  ): Promise<void> {
+    try {
+      await this.deliveryMetrics.recordOutcome(outcome);
+    } catch (metricError) {
+      this.logger.error(
+        `Failed to persist notification delivery aggregate (${outcome})`,
+        metricError instanceof Error ? metricError.stack : undefined,
       );
     }
   }
