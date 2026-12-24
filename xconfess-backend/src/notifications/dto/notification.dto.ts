@@ -3,10 +3,13 @@ import {
   IsEnum,
   IsOptional,
   IsString,
-  IsEmail,
   IsNumber,
   Min,
   Max,
+  IsObject,
+  IsEmail,
+  IsDateString,
+  Length,
 } from 'class-validator';
 import { NotificationType } from '../entities/notification.entity';
 
@@ -90,10 +93,28 @@ export class UpdateNotificationPreferenceDto {
 
   @IsOptional()
   @IsObject()
-  topicPreferences?: Record<
-    string,
-    { muted?: boolean; priority?: boolean }
-  >;
+  topicPreferences?: Record<string, { muted?: boolean; priority?: boolean }>;
+}
+
+export class NotificationPolicyPreviewDto {
+  @IsDateString()
+  previewAt: string;
+
+  @IsOptional()
+  @IsObject()
+  preferences?: Record<string, unknown>;
+}
+
+export class RequestNotificationEmailVerificationDto {
+  @IsEmail()
+  @Length(3, 254)
+  email: string;
+}
+
+export class VerifyNotificationEmailDto {
+  @IsString()
+  @Length(40, 128)
+  token: string;
 }
 
 export class NotificationQueryDto {

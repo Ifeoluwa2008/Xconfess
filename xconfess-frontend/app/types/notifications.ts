@@ -29,6 +29,8 @@ export interface Notification {
   metadata: NotificationMetadata;
   isRead: boolean;
   createdAt: string;
+  emailDeliveryStatus?: "queued" | "delivered" | "failed" | "suppressed" | null;
+  emailDeliveryUpdatedAt?: string | null;
 }
 
 export interface NotificationPreferences {
