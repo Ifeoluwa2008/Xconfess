@@ -4,8 +4,11 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import * as nodemailer from 'nodemailer';
 import { EmailNotificationService } from './email-notification.service';
 import { NotificationPreference } from '../entities/notification-preference.entity';
-import { NotificationType } from '../entities/notification.entity';
-import { NotificationJobData } from '../notification.queue';
+import {
+  Notification,
+  NotificationType,
+} from '../entities/notification.entity';
+import { NotificationJobData } from '../processors/notification.processor';
 import { User } from '../../user/entities/user.entity';
 
 jest.mock('nodemailer');
@@ -15,6 +18,7 @@ describe('EmailNotificationService', () => {
   let configService: ConfigService;
   let mockPreferenceRepository: any;
   let mockUserRepository: { findOne: jest.Mock };
+  let mockNotificationRepository: { findOne: jest.Mock; update: jest.Mock };
   let mockTransporter: any;
 
   beforeEach(async () => {
@@ -29,6 +33,10 @@ describe('EmailNotificationService', () => {
     };
     mockUserRepository = {
       findOne: jest.fn().mockResolvedValue(null),
+    };
+    mockNotificationRepository = {
+      findOne: jest.fn(),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -59,6 +67,10 @@ describe('EmailNotificationService', () => {
           provide: getRepositoryToken(User),
           useValue: mockUserRepository,
         },
+        {
+          provide: getRepositoryToken(Notification),
+          useValue: mockNotificationRepository,
+        },
       ],
     }).compile();
 
@@ -86,6 +98,7 @@ describe('EmailNotificationService', () => {
       userId: 'user-id-123',
       enableEmailNotifications: true,
       emailAddress: 'test@example.com',
+      emailAddressVerified: true,
       emailNewMessage: true,
       emailMessageBatch: true,
     };
@@ -219,6 +232,72 @@ describe('EmailNotificationService', () => {
       expect(mailOptions.subject).toBe('System Alert');
       expect(mailOptions.html).toContain('System Alert');
       expect(mailOptions.html).toContain('Scheduled maintenance soon.');
+    });
+
+    it('uses the persisted notification as the queued job source of truth', async () => {
+      const storedNotification = {
+        id: 'notification-1',
+        userId: 'user-id-123',
+        type: NotificationType.SYSTEM,
+        title: 'Stored system title',
+        message: 'Stored system message',
+        metadata: {},
+      };
+      mockPreferenceRepository.findOne.mockResolvedValue({
+        ...basePreference,
+        emailNewMessage: false,
+      });
+      mockNotificationRepository.findOne.mockResolvedValue(storedNotification);
+
+      await service.sendEmail({
+        ...jobData,
+        notificationId: 'notification-1',
+      });
+
+      expect(mockNotificationRepository.findOne).toHaveBeenCalledWith({
+        where: { id: 'notification-1', userId: 'user-id-123' },
+      });
+      expect(mockTransporter.sendMail.mock.calls[0][0].subject).toBe(
+        'Stored system title',
+      );
+      expect(mockNotificationRepository.update).toHaveBeenCalledWith(
+        { id: 'notification-1', userId: 'user-id-123' },
+        expect.objectContaining({
+          emailDeliveryStatus: 'delivered',
+          isEmailSent: true,
+        }),
+      );
+    });
+
+    it('fails a notification job when its persisted notification is missing', async () => {
+      mockNotificationRepository.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.sendEmail({ ...jobData, notificationId: 'missing' }),
+      ).rejects.toThrow('Queued notification was not found for its owner');
+
+      expect(mockTransporter.sendMail).not.toHaveBeenCalled();
+    });
+
+    it('does not retry a sent email when receipt persistence fails', async () => {
+      mockPreferenceRepository.findOne.mockResolvedValue(basePreference);
+      mockNotificationRepository.findOne.mockResolvedValue({
+        id: 'notification-1',
+        userId: 'user-id-123',
+        type: NotificationType.SYSTEM,
+        title: 'System notice',
+        message: 'A system notice',
+        metadata: {},
+      });
+      mockNotificationRepository.update.mockRejectedValue(
+        new Error('receipt store unavailable'),
+      );
+
+      await expect(
+        service.sendEmail({ ...jobData, notificationId: 'notification-1' }),
+      ).resolves.toBeUndefined();
+
+      expect(mockTransporter.sendMail).toHaveBeenCalledTimes(1);
     });
 
     it('should bubble up generic errors when parsing or sending fails', async () => {

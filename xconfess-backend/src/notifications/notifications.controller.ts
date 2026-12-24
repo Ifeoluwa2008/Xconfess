@@ -8,18 +8,26 @@ import {
   Query,
   UseGuards,
   Request,
+  Post,
 } from '@nestjs/common';
 import { NotificationService } from './services/notification.service';
 import {
   UpdateNotificationPreferenceDto,
   NotificationQueryDto,
+  NotificationPolicyPreviewDto,
+  RequestNotificationEmailVerificationDto,
+  VerifyNotificationEmailDto,
 } from './dto/notification.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { NotificationChannelVerificationService } from './services/notification-channel-verification.service';
 
 @Controller('notifications')
 @UseGuards(JwtAuthGuard)
 export class NotificationController {
-  constructor(private readonly notificationService: NotificationService) {}
+  constructor(
+    private readonly notificationService: NotificationService,
+    private readonly channelVerificationService: NotificationChannelVerificationService,
+  ) {}
 
   @Get()
   async getNotifications(@Request() req, @Query() query: NotificationQueryDto) {
@@ -54,6 +62,41 @@ export class NotificationController {
   async getPreferences(@Request() req) {
     const userId = req.user.id;
     return this.notificationService.getUserPreference(userId);
+  }
+
+  @Post('preferences/preview')
+  async previewPreferences(
+    @Request() req,
+    @Body() dto: NotificationPolicyPreviewDto,
+  ) {
+    return this.notificationService.previewPolicy(String(req.user.id), dto);
+  }
+
+  @Post('preferences/email-verification')
+  async requestEmailVerification(
+    @Request() req,
+    @Body() dto: RequestNotificationEmailVerificationDto,
+  ) {
+    return this.channelVerificationService.requestEmailVerification(
+      Number(req.user.id),
+      dto.email,
+    );
+  }
+
+  @Post('preferences/email-verification/confirm')
+  async verifyEmail(@Request() req, @Body() dto: VerifyNotificationEmailDto) {
+    return this.channelVerificationService.verifyEmail(
+      Number(req.user.id),
+      dto.token,
+    );
+  }
+
+  @Get(':id/delivery-status')
+  async getDeliveryStatus(@Request() req, @Param('id') id: string) {
+    return this.notificationService.getNotificationDeliveryStatus(
+      id,
+      String(req.user.id),
+    );
   }
 
   @Put('preferences')

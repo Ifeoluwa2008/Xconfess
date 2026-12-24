@@ -68,6 +68,57 @@ Notification rows use a nullable `sourceKey` generated from
 index on non-null source keys, and the service returns the existing notification
 when a duplicate source event is replayed.
 
+## Preference Preview and Quiet Hours
+
+`POST /api/users/notification-preferences/preview` evaluates the authenticated
+user's saved settings merged with the submitted draft. The request requires an
+explicit ISO-8601 `previewAt`, so the same input produces the same result. The
+response lists representative notification types, configured topic overrides,
+effective in-app/email/push outcomes, and validation issues. Preview does not
+save preferences, create notifications, or enqueue work. It never accepts a
+user ID and never returns channel addresses.
+
+Quiet-hour boundaries use the stored IANA timezone and are evaluated against
+the actual instant, not the backend host timezone. A boundary in a spring
+forward gap moves to the first valid local minute after the gap. If a boundary
+occurs twice during a fall back transition, the earlier instant is selected.
+Quiet-hour checks do not create delayed or recurring queue jobs: current
+preferences are checked at delivery time, and changing a timezone therefore
+does not create duplicate scheduled jobs or a catch-up burst.
+
+Enabled quiet hours require valid, different local start/end times and a valid
+IANA timezone. A priority topic may bypass quiet hours, but cannot bypass email
+verification; a muted topic remains suppressed.
+
+## Verified Channels
+
+Email destinations must be verified before delivery can be enabled. The
+authenticated verification request creates a single-use challenge that expires
+after 15 minutes. Only a hash of the challenge token is stored; the destination
+is encrypted until confirmation. Confirmation and activation of that address
+are committed together. Replayed, expired, or invalid tokens do not change the
+previous destination or delivery preferences. Email preference updates reject
+activation while the destination is unverified.
+
+Push delivery is not currently configured. The API rejects enabling push
+without a verified device endpoint, and the preview identifies that combination
+instead of treating it as deliverable.
+
+## Owner-Scoped Delivery Receipts
+
+`GET /api/notifications/:id/delivery-status` returns only the authenticated
+owner's email receipt:
+
+```json
+{ "state": "queued", "updatedAt": "2026-12-22T12:00:00.000Z" }
+```
+
+Stable states are `queued`, `delivered`, `failed` (retries exhausted),
+`suppressed` (a current preference prevented delivery), and `not_requested`.
+Provider credentials, raw provider responses, and destination addresses are
+never included. Receipt fields live on the notification row and have the same
+retention as that row; there is no independent receipt retention period.
+
 ## Reconnect Sync
 
 The notification gateway joins authenticated clients to `user:<id>` only. On
